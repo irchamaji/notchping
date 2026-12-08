@@ -2,6 +2,10 @@
 
 Minimal, open-source macOS ping monitor that turns your MacBook notch outline into an ambient latency indicator.
 
+<p align="center">
+  <img src="docs/demo.gif" alt="NotchPing ambient notch stroke animation showing healthy green fade-out, moderate yellow beat, high/RTO red beat, and hover latency pill" width="760" />
+</p>
+
 ## Features
 
 - **Ambient Winged Notch Hairline (`‾\_/‾`):** 0.5pt Retina hairline with tapered horizontal tips and subtle glow:
