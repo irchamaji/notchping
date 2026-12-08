@@ -1,0 +1,109 @@
+import Foundation
+
+/// Pure symmetrical path-range math for a beat wave radiating outward from the notch center (`0.5`)
+/// to both outer tips (`0.0` top-left and `1.0` top-right).
+nonisolated enum NotchBeatWave {
+    struct Layer: Sendable {
+        let halfSpan: Double
+        let coreOpacity: Double
+        let glowOpacity: Double
+    }
+
+    /// Concentric feathered layers forming a smooth luminous pulse without segment seams.
+    static let LAYERS: [Layer] = [
+        Layer(halfSpan: 0.24, coreOpacity: 0.12, glowOpacity: 0.06),
+        Layer(halfSpan: 0.19, coreOpacity: 0.14, glowOpacity: 0.07),
+        Layer(halfSpan: 0.14, coreOpacity: 0.16, glowOpacity: 0.08),
+        Layer(halfSpan: 0.10, coreOpacity: 0.18, glowOpacity: 0.09),
+        Layer(halfSpan: 0.065, coreOpacity: 0.20, glowOpacity: 0.10),
+        Layer(halfSpan: 0.035, coreOpacity: 0.22, glowOpacity: 0.10),
+    ]
+
+    /// Computes normalized wave center position `d ∈ [-0.24, 1.32]` for cycle progress `p ∈ [0, 1)`.
+    /// Sweeps cleanly from center out past both top corners with a brief calm rest between beats.
+    static func waveCenter(forCycleProgress progress: Double) -> Double {
+        let clamped = min(1.0, max(0.0, progress))
+        let activeFraction = 0.84
+        guard clamped < activeFraction else {
+            return 2.0 // Resting off-path before next beat starts at center
+        }
+        let normalized = clamped / activeFraction
+        // Gentle ease-out so beat ignites crisply at center and glides smoothly up the sides
+        let eased = 1.0 - pow(1.0 - normalized, 1.35)
+        return -0.22 + eased * 1.50
+    }
+
+    /// Returns 0, 1 (merged across center), or 2 (symmetrical left & right) normalized path ranges in `0...1`.
+    static func pathRanges(waveCenter: Double, halfSpan: Double) -> [ClosedRange<Double>] {
+        let dStart = waveCenter - halfSpan
+        let dEnd = waveCenter + halfSpan
+
+        guard dEnd > 0.0, dStart < 1.0 else {
+            return []
+        }
+
+        let clampedEnd = min(1.0, dEnd)
+
+        // When the inner edge crosses center (dStart <= 0), merge left & right into one continuous arc
+        // so the center never double-composites.
+        if dStart <= 0.0 {
+            let halfWidth = clampedEnd * 0.5
+            let low = max(0.0, 0.5 - halfWidth)
+            let high = min(1.0, 0.5 + halfWidth)
+            guard high > low else { return [] }
+            return [low...high]
+        }
+
+        let clampedStart = max(0.0, dStart)
+        let leftLow = max(0.0, 0.5 - clampedEnd * 0.5)
+        let leftHigh = max(0.0, 0.5 - clampedStart * 0.5)
+        let rightLow = min(1.0, 0.5 + clampedStart * 0.5)
+        let rightHigh = min(1.0, 0.5 + clampedEnd * 0.5)
+
+        var ranges: [ClosedRange<Double>] = []
+        if leftHigh > leftLow {
+            ranges.append(leftLow...leftHigh)
+        }
+        if rightHigh > rightLow {
+            ranges.append(rightLow...rightHigh)
+        }
+        return ranges
+    }
+
+    /// Eased wavefront position `0...1` for a category color transition sweep.
+    static func transitionFront(forProgress progress: Double) -> Double {
+        let clamped = min(1.0, max(0.0, progress))
+        return 1.0 - pow(1.0 - clamped, 1.8)
+    }
+}
+
+/// Partition of the notch stroke during a center-outward color transition wave.
+nonisolated struct NotchColorSweep: Equatable, Sendable {
+    let front: Double
+
+    /// Centered continuous arc already painted with the incoming status color.
+    var innerRange: ClosedRange<Double>? {
+        let clamped = min(1.0, max(0.0, front))
+        guard clamped > 0.0 else { return nil }
+        let halfWidth = clamped * 0.5
+        return (0.5 - halfWidth)...(0.5 + halfWidth)
+    }
+
+    /// Symmetrical outer arcs still holding the outgoing status color until the wave reaches them.
+    var outerRanges: [ClosedRange<Double>] {
+        let clamped = min(1.0, max(0.0, front))
+        guard clamped < 1.0 else { return [] }
+        let halfWidth = clamped * 0.5
+        let leftEnd = max(0.0, 0.5 - halfWidth)
+        let rightStart = min(1.0, 0.5 + halfWidth)
+
+        var ranges: [ClosedRange<Double>] = []
+        if leftEnd > 0.0 {
+            ranges.append(0.0...leftEnd)
+        }
+        if rightStart < 1.0 {
+            ranges.append(rightStart...1.0)
+        }
+        return ranges
+    }
+}
