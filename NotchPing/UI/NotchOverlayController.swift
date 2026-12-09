@@ -9,6 +9,7 @@ final class NotchOverlayController {
     private let _monitor: PingMonitor
     private let _hoverMonitor = NotchHoverMonitor()
     private let _fullscreenDetector = FullscreenDetector()
+    private let _skyLightHost = SkyLightSpaceHost()
 
     private var _panel: NotchOverlayPanel?
     private var _screenObserver: NSObjectProtocol?
@@ -35,6 +36,7 @@ final class NotchOverlayController {
         _fullscreenDetector.stop()
         _panel?.orderOut(nil)
         _panel = nil
+        _skyLightHost.teardown()
     }
 
     private func _installScreenObserver() {
@@ -57,6 +59,7 @@ final class NotchOverlayController {
             _fullscreenDetector.stop()
             _panel?.orderOut(nil)
             _panel = nil
+            _skyLightHost.teardown()
             return
         }
 
@@ -92,6 +95,7 @@ final class NotchOverlayController {
             panel.orderOut(nil)
         } else {
             panel.orderFrontRegardless()
+            _skyLightHost.pin(panel)
         }
     }
 }

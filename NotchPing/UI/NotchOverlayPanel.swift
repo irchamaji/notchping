@@ -11,10 +11,12 @@ final class NotchOverlayPanel: NSPanel {
         )
 
         isFloatingPanel = true
-        // Above the standard menu bar, yet automatically hidden on native fullscreen Spaces
-        // because `.fullScreenAuxiliary` is intentionally omitted.
+        // Above the standard menu bar; SkyLightSpaceHost anchors this panel to an absolute Space
+        // so it stays fixed to the notch during Space swipes, while `.fullScreenAuxiliary` acts as
+        // the AppKit fallback and FullscreenDetector handles auto-hiding over fullscreen content.
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        animationBehavior = .none
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
