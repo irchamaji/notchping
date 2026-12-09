@@ -9,6 +9,9 @@ nonisolated enum NotchBeatWave {
         let glowOpacity: Double
     }
 
+    static let ACTIVE_FRACTION = 0.84
+    static let TRANSITION_DURATION_SECONDS = 0.85
+
     /// Concentric feathered layers forming a smooth luminous pulse without segment seams.
     static let LAYERS: [Layer] = [
         Layer(halfSpan: 0.24, coreOpacity: 0.12, glowOpacity: 0.06),
@@ -23,11 +26,10 @@ nonisolated enum NotchBeatWave {
     /// Sweeps cleanly from center out past both top corners with a brief calm rest between beats.
     static func waveCenter(forCycleProgress progress: Double) -> Double {
         let clamped = min(1.0, max(0.0, progress))
-        let activeFraction = 0.84
-        guard clamped < activeFraction else {
+        guard clamped < ACTIVE_FRACTION else {
             return 2.0 // Resting off-path before next beat starts at center
         }
-        let normalized = clamped / activeFraction
+        let normalized = clamped / ACTIVE_FRACTION
         // Gentle ease-out so beat ignites crisply at center and glides smoothly up the sides
         let eased = 1.0 - pow(1.0 - normalized, 1.35)
         return -0.22 + eased * 1.50
@@ -74,6 +76,64 @@ nonisolated enum NotchBeatWave {
     static func transitionFront(forProgress progress: Double) -> Double {
         let clamped = min(1.0, max(0.0, progress))
         return 1.0 - pow(1.0 - clamped, 1.8)
+    }
+
+    /// Normalized `[0, 1)` progress within a repeating beat cycle.
+    static func cycleProgress(elapsed: TimeInterval, period: Double) -> Double {
+        guard period > 0 else { return 0 }
+        let remainder = elapsed.truncatingRemainder(dividingBy: period)
+        return (remainder >= 0 ? remainder : remainder + period) / period
+    }
+
+    /// Remaining seconds for an active color-transition sweep to reach the outer edge (`0` if finished).
+    static func remainingTransitionDuration(
+        elapsed: TimeInterval,
+        transitionDuration: TimeInterval = TRANSITION_DURATION_SECONDS,
+        reduceMotion: Bool = false
+    ) -> TimeInterval {
+        guard !reduceMotion, transitionDuration > 0 else { return 0 }
+        guard elapsed >= 0, elapsed < transitionDuration else { return 0 }
+        return transitionDuration - elapsed
+    }
+
+    /// Remaining seconds until any in-flight glow (transition sweep or traveling beat wave)
+    /// finishes reaching the outer edge. Returns `0` during rest phases or non-animating states.
+    static func remainingActiveWaveDuration(
+        elapsed: TimeInterval,
+        renderedCategory: PingCategory,
+        transitionDuration: TimeInterval = TRANSITION_DURATION_SECONDS,
+        reduceMotion: Bool = false
+    ) -> TimeInterval {
+        guard !reduceMotion else { return 0 }
+
+        switch renderedCategory {
+        case .connecting, .paused:
+            return 0
+        case .good, .moderate, .alert:
+            break
+        }
+
+        let transitionRemaining = remainingTransitionDuration(
+            elapsed: elapsed,
+            transitionDuration: transitionDuration,
+            reduceMotion: false
+        )
+        if transitionRemaining > 0 {
+            return transitionRemaining
+        }
+
+        guard renderedCategory.shouldPulse else {
+            return 0
+        }
+
+        let period = renderedCategory.pulsePeriodSeconds
+        let beatElapsed = max(0.0, elapsed - transitionDuration)
+        let phaseOffset = period * ACTIVE_FRACTION
+        let progress = cycleProgress(elapsed: beatElapsed + phaseOffset, period: period)
+        guard progress < ACTIVE_FRACTION else {
+            return 0
+        }
+        return (ACTIVE_FRACTION - progress) * period
     }
 }
 

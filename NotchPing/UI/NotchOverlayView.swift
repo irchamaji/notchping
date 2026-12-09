@@ -6,7 +6,6 @@ import SwiftUI
 /// - Yellow and red/RTO stay visible with an ongoing center-outward beat pulse.
 /// - Hovering the notch reveals the latency pill and softly previews the hairline.
 struct NotchOverlayView: View {
-    private static let TRANSITION_DURATION_SECONDS = 0.85
     private static let GREEN_HOLD_DURATION: Duration = .seconds(1.5)
     private static let GREEN_FADE_OUT_SECONDS = 3.5
 
@@ -23,13 +22,14 @@ struct NotchOverlayView: View {
     @State private var _outgoingOpacity: Double = 0.0
     @State private var _transitionStartDate: Date = .distantPast
     @State private var _isTransitioning = false
+    @State private var _suppressBeatsAfterDate: Date?
 
     private var _category: PingCategory {
         monitor.status.category
     }
 
     private var _shouldBeat: Bool {
-        monitor.status.shouldPulse && !_reduceMotion
+        _renderedCategory.shouldPulse && !_reduceMotion
     }
 
     private var _notchShape: NotchOutlineShape {
@@ -84,15 +84,16 @@ struct NotchOverlayView: View {
         let outgoingOpacity = _outgoingOpacity
         let shouldBeat = _shouldBeat
         let isAnimating = shouldBeat || _isTransitioning
-        let period = monitor.status.pulsePeriodSeconds
+        let period = activeCategory.pulsePeriodSeconds
         let transitionStart = _transitionStartDate
+        let suppressBeatsAfterDate = _suppressBeatsAfterDate
         let reduceMotion = _reduceMotion
         let currentOpacity = max(_categoryOpacity, _hoverStrokeOpacity)
 
         ZStack(alignment: .top) {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimating)) { context in
                 let elapsed = context.date.timeIntervalSince(transitionStart)
-                let rawProgress = reduceMotion ? 1.0 : (elapsed / Self.TRANSITION_DURATION_SECONDS)
+                let rawProgress = reduceMotion ? 1.0 : (elapsed / NotchBeatWave.TRANSITION_DURATION_SECONDS)
                 let inTransition = !reduceMotion && rawProgress >= 0.0 && rawProgress < 1.0
                 let sweepFront = inTransition
                     ? NotchBeatWave.transitionFront(forProgress: rawProgress)
@@ -150,11 +151,17 @@ struct NotchOverlayView: View {
 
                     // 4. Ongoing symmetrical center-outward beat for yellow & red/RTO
                     guard shouldBeat else { return }
+                    if let cutoff = suppressBeatsAfterDate, context.date >= cutoff {
+                        return
+                    }
                     let isAlert = activeCategory == .alert
-                    let beatElapsed = max(0.0, elapsed - Self.TRANSITION_DURATION_SECONDS)
+                    let beatElapsed = max(0.0, elapsed - NotchBeatWave.TRANSITION_DURATION_SECONDS)
                     // Start steady beat after a brief calm rest so transition hands off seamlessly
-                    let phaseOffset = period * 0.84
-                    let cycleProgress = _cycleProgress(elapsed: beatElapsed + phaseOffset, period: period)
+                    let phaseOffset = period * NotchBeatWave.ACTIVE_FRACTION
+                    let cycleProgress = NotchBeatWave.cycleProgress(
+                        elapsed: beatElapsed + phaseOffset,
+                        period: period
+                    )
                     let waveCenter = NotchBeatWave.waveCenter(forCycleProgress: cycleProgress)
 
                     _strokeBeatWave(
@@ -196,12 +203,9 @@ struct NotchOverlayView: View {
     }
 
     private func _handleCategoryTransition(_ newCategory: PingCategory) async {
-        let previousCategory = _renderedCategory
-        let previousVisibleOpacity = max(_categoryOpacity, _hoverStrokeOpacity)
-
-        _renderedCategory = newCategory
-
         if newCategory == .paused {
+            _suppressBeatsAfterDate = nil
+            _renderedCategory = .paused
             _outgoingCategory = nil
             _outgoingOpacity = 0.0
             _isTransitioning = false
@@ -211,8 +215,63 @@ struct NotchOverlayView: View {
             return
         }
 
+        // If the target reverted back to the already-rendered category before a queued handoff,
+        // keep the current wave running uninterrupted and finish any remaining sweep lifecycle.
+        if newCategory == _renderedCategory {
+            _suppressBeatsAfterDate = nil
+            if newCategory == .connecting {
+                _setCategoryOpacityImmediately(0.45)
+                _isTransitioning = false
+                return
+            }
+
+            let remainingSweep = NotchBeatWave.remainingTransitionDuration(
+                elapsed: Date.now.timeIntervalSince(_transitionStartDate),
+                reduceMotion: _reduceMotion
+            )
+            if remainingSweep > 0 {
+                do {
+                    try await Task.sleep(for: .seconds(remainingSweep))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+            }
+            _isTransitioning = false
+            _outgoingCategory = nil
+            _outgoingOpacity = 0.0
+
+            if newCategory == .good, _categoryOpacity > 0.01 {
+                await _holdAndFadeOutGreen()
+            }
+            return
+        }
+
+        // Let any in-flight glow (color sweep or beat wave) finish traveling to the outer edge
+        // before igniting the new color from center.
+        let now = Date.now
+        let remainingWave = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: now.timeIntervalSince(_transitionStartDate),
+            renderedCategory: _renderedCategory,
+            reduceMotion: _reduceMotion
+        )
+        if remainingWave > 0 {
+            _suppressBeatsAfterDate = now.addingTimeInterval(remainingWave)
+            do {
+                try await Task.sleep(for: .seconds(remainingWave))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+        }
+        _suppressBeatsAfterDate = nil
+
+        let previousCategory = _renderedCategory
+        let previousVisibleOpacity = max(_categoryOpacity, _hoverStrokeOpacity)
+        _renderedCategory = newCategory
+
         // Launch a center-outward color sweep for every meaningful category transition
-        if !_reduceMotion {
+        if !_reduceMotion, newCategory != .connecting {
             _outgoingCategory = (previousCategory != newCategory && previousVisibleOpacity > 0.02)
                 ? previousCategory
                 : nil
@@ -230,7 +289,7 @@ struct NotchOverlayView: View {
             _setCategoryOpacityImmediately(1.0)
             if _isTransitioning {
                 do {
-                    try await Task.sleep(for: .milliseconds(Int(Self.TRANSITION_DURATION_SECONDS * 1000)))
+                    try await Task.sleep(for: .seconds(NotchBeatWave.TRANSITION_DURATION_SECONDS))
                 } catch {
                     return
                 }
@@ -239,22 +298,13 @@ struct NotchOverlayView: View {
                 _outgoingCategory = nil
                 _outgoingOpacity = 0.0
             }
-
-            do {
-                try await Task.sleep(for: Self.GREEN_HOLD_DURATION)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            withAnimation(_reduceMotion ? .none : .easeOut(duration: Self.GREEN_FADE_OUT_SECONDS)) {
-                _categoryOpacity = 0.0
-            }
+            await _holdAndFadeOutGreen()
 
         case .moderate, .alert:
             _setCategoryOpacityImmediately(1.0)
             if _isTransitioning {
                 do {
-                    try await Task.sleep(for: .milliseconds(Int(Self.TRANSITION_DURATION_SECONDS * 1000)))
+                    try await Task.sleep(for: .seconds(NotchBeatWave.TRANSITION_DURATION_SECONDS))
                 } catch {
                     return
                 }
@@ -270,6 +320,18 @@ struct NotchOverlayView: View {
 
         case .paused:
             break
+        }
+    }
+
+    private func _holdAndFadeOutGreen() async {
+        do {
+            try await Task.sleep(for: Self.GREEN_HOLD_DURATION)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled else { return }
+        withAnimation(_reduceMotion ? .none : .easeOut(duration: Self.GREEN_FADE_OUT_SECONDS)) {
+            _categoryOpacity = 0.0
         }
     }
 
@@ -382,11 +444,6 @@ struct NotchOverlayView: View {
     }
 
     private func _isPulsingCategory(_ category: PingCategory?) -> Bool {
-        category == .moderate || category == .alert
-    }
-
-    private func _cycleProgress(elapsed: TimeInterval, period: Double) -> Double {
-        let remainder = elapsed.truncatingRemainder(dividingBy: period)
-        return (remainder >= 0 ? remainder : remainder + period) / period
+        category?.shouldPulse == true
     }
 }

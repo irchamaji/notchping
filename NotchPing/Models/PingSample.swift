@@ -41,6 +41,28 @@ nonisolated enum PingCategory: Equatable, Sendable {
     case good
     case moderate
     case alert
+
+    /// True when the notch stroke should remain visible and emit a traveling beat pulse.
+    var shouldPulse: Bool {
+        switch self {
+        case .moderate, .alert:
+            true
+        case .connecting, .paused, .good:
+            false
+        }
+    }
+
+    /// Traveling beat cycle duration in seconds (calmer for yellow, firmer for red/RTO).
+    var pulsePeriodSeconds: Double {
+        switch self {
+        case .moderate:
+            2.6
+        case .alert:
+            1.7
+        case .connecting, .paused, .good:
+            2.2
+        }
+    }
 }
 
 /// Visual status derived from latest ping sample and monitor state.
@@ -72,24 +94,12 @@ nonisolated enum PingStatus: Equatable, Sendable {
 
     /// True when the notch stroke should remain visible and emit a breathing pulse.
     var shouldPulse: Bool {
-        switch category {
-        case .moderate, .alert:
-            true
-        case .connecting, .paused, .good:
-            false
-        }
+        category.shouldPulse
     }
 
     /// Traveling beat cycle duration in seconds (calmer for yellow, firmer for red/RTO).
     var pulsePeriodSeconds: Double {
-        switch category {
-        case .moderate:
-            2.6
-        case .alert:
-            1.7
-        case .connecting, .paused, .good:
-            2.2
-        }
+        category.pulsePeriodSeconds
     }
 
     /// Compact label displayed on hover pill beneath the notch.

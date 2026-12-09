@@ -57,4 +57,57 @@ struct NotchBeatWaveTests {
         #expect(end.innerRange == 0.0...1.0)
         #expect(end.outerRanges.isEmpty)
     }
+
+    @Test("Waits for in-flight transition sweep to reach outer edge before starting next color")
+    func remainingDurationDuringTransitionSweep() {
+        let remaining = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: 0.30,
+            renderedCategory: .alert
+        )
+        #expect(abs(remaining - (NotchBeatWave.TRANSITION_DURATION_SECONDS - 0.30)) < 1e-9)
+
+        let greenMidSweep = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: 0.50,
+            renderedCategory: .good
+        )
+        #expect(abs(greenMidSweep - (NotchBeatWave.TRANSITION_DURATION_SECONDS - 0.50)) < 1e-9)
+
+        let reduceMotionRemaining = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: 0.30,
+            renderedCategory: .alert,
+            reduceMotion: true
+        )
+        #expect(reduceMotionRemaining == 0.0)
+    }
+
+    @Test("Waits for in-flight beat wave to clear outer edge and starts immediately during rest")
+    func remainingDurationDuringBeatAndRest() {
+        let period = PingCategory.alert.pulsePeriodSeconds // 1.7s
+        let restDuration = period * (1.0 - NotchBeatWave.ACTIVE_FRACTION)
+
+        // Immediately after transition sweep finishes, beat is in its calm rest window -> 0 wait
+        let inInitialRest = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: NotchBeatWave.TRANSITION_DURATION_SECONDS + restDuration * 0.5,
+            renderedCategory: .alert
+        )
+        #expect(inInitialRest == 0.0)
+
+        // Mid-way through an active red beat wave (0.40s into the active travel) -> finishes at activeFraction * period
+        let activeElapsed = 0.40
+        let midBeat = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: NotchBeatWave.TRANSITION_DURATION_SECONDS + restDuration + activeElapsed,
+            renderedCategory: .alert
+        )
+        let expectedRemaining = NotchBeatWave.ACTIVE_FRACTION * period - activeElapsed
+        #expect(abs(midBeat - expectedRemaining) < 1e-9)
+
+        // Non-pulsing categories after sweep finishes have 0 remaining wave duration
+        let greenHolding = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: NotchBeatWave.TRANSITION_DURATION_SECONDS + 0.5,
+            renderedCategory: .good
+        )
+        #expect(greenHolding == 0.0)
+        #expect(NotchBeatWave.remainingActiveWaveDuration(elapsed: 0.2, renderedCategory: .connecting) == 0.0)
+        #expect(NotchBeatWave.remainingActiveWaveDuration(elapsed: 0.2, renderedCategory: .paused) == 0.0)
+    }
 }
