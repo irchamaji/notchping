@@ -63,12 +63,20 @@ SIGN_UPDATE_BIN="$(find "${DERIVED_DATA}/SourcePackages/artifacts" "${ROOT_DIR}/
 ED_SIGNATURE=""
 
 if [[ -n "${SIGN_UPDATE_BIN}" ]]; then
+  RAW_SIGNATURE=""
   if [[ -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then
     echo "==> Signing DMG with SPARKLE_PRIVATE_KEY"
-    ED_SIGNATURE="$(printf '%s' "${SPARKLE_PRIVATE_KEY}" | "${SIGN_UPDATE_BIN}" --ed-key-file - -p "${DMG_PATH}")"
+    RAW_SIGNATURE="$(printf '%s' "${SPARKLE_PRIVATE_KEY}" | "${SIGN_UPDATE_BIN}" --ed-key-file - -p "${DMG_PATH}" 2>/dev/null || true)"
   else
     echo "==> Signing DMG using macOS Keychain account ${SPARKLE_ACCOUNT}"
-    ED_SIGNATURE="$("${SIGN_UPDATE_BIN}" --account "${SPARKLE_ACCOUNT}" -p "${DMG_PATH}" 2>/dev/null || true)"
+    RAW_SIGNATURE="$("${SIGN_UPDATE_BIN}" --account "${SPARKLE_ACCOUNT}" -p "${DMG_PATH}" 2>/dev/null || true)"
+  fi
+
+  # sign_update prints error diagnostics to stdout when keys are missing; accept only valid base64 EdDSA output.
+  if [[ "${RAW_SIGNATURE}" =~ ^[A-Za-z0-9+/=]{80,}$ ]]; then
+    ED_SIGNATURE="${RAW_SIGNATURE}"
+  else
+    echo "Warning: Sparkle sign_update did not return a valid EdDSA signature." >&2
   fi
 fi
 
