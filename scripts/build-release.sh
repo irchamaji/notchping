@@ -82,6 +82,27 @@ fi
 
 if [[ -n "${ED_SIGNATURE}" ]]; then
   APPCAST_PATH="${DIST_DIR}/appcast.xml"
+  CHANGELOG_NOTES=""
+  if [[ -f "${ROOT_DIR}/CHANGELOG.md" ]]; then
+    CHANGELOG_NOTES="$(
+      awk -v ver="${VERSION}" '
+        $0 ~ "^## \\[" ver "\\]" { in_section = 1; next }
+        in_section && $0 ~ "^## \\[" { exit }
+        in_section { print }
+      ' "${ROOT_DIR}/CHANGELOG.md" | sed -e '/./,$!d'
+    )"
+  fi
+  if [[ -z "${CHANGELOG_NOTES}" ]]; then
+    CHANGELOG_NOTES="### What's New in v${VERSION}
+- Bug fixes and improvements.
+
+[Full release notes](${RELEASE_NOTES_URL})"
+  else
+    CHANGELOG_NOTES="${CHANGELOG_NOTES}
+
+[View on GitHub](${RELEASE_NOTES_URL})"
+  fi
+
   cat > "${APPCAST_PATH}" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -96,7 +117,9 @@ if [[ -n "${ED_SIGNATURE}" ]]; then
       <sparkle:version>${BUILD_NUMBER}</sparkle:version>
       <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>${MIN_MACOS}</sparkle:minimumSystemVersion>
-      <sparkle:releaseNotesLink>${RELEASE_NOTES_URL}</sparkle:releaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+${CHANGELOG_NOTES}
+]]></description>
       <enclosure
         url="${DOWNLOAD_URL}"
         length="${DMG_SIZE}"
