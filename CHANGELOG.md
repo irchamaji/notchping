@@ -2,6 +2,16 @@
 
 All notable changes to NotchPing are documented in this file.
 
+## [1.1.0] - 2026-12-09
+
+### Added
+- Native macOS app icon featuring a dark obsidian notch bezel with glowing emerald hairline (`AppIcon.appiconset`).
+- Appearance section in Settings to customize **Stroke Thickness** (`0.50–3.00 pt`) and **Glow** intensity (`Off` / `10%–250%`) with live notch preview and one-click Reset.
+
+### Fixed
+- Pinned the notch overlay to a dedicated SkyLight absolute Space (with AppKit fallback) so the stroke stays locked to the physical notch during four-finger Space swipes and Mission Control.
+- Completed in-flight color sweep and beat glow waves all the way to the outer edge before starting a new color transition from center.
+
 ## [1.0.0] - 2026-12-08
 
 ### Added
