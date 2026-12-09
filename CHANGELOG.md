@@ -4,6 +4,12 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-09
+
+### Fixed
+- **More Reliable AI Agent Signals:** Fixed an issue where status updates from **Claude Code** and other AI assistants could be dropped before appearing on the notch.
+- **Large Task Support:** AI agent updates now continue working smoothly even during large edits or long prompts.
+
 ## [1.2.0] - 2026-12-09
 
 ### Added
