@@ -184,14 +184,63 @@ struct AgentModuleTests {
 
         #expect(installer.status(for: .claudeCode) == .notInstalled)
         #expect(installer.status(for: .geminiCLI) == .notInstalled)
+        #expect(installer.status(for: .antigravity) == .notInstalled)
+        #expect(installer.status(for: .codex) == .notInstalled)
+
+        // Seed an existing ~/.gemini/config/hooks.json with an unrelated user hook
+        let agyConfigDir = homeDir
+            .appendingPathComponent(".gemini", isDirectory: true)
+            .appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: agyConfigDir, withIntermediateDirectories: true)
+        let agyURL = agyConfigDir.appendingPathComponent("hooks.json")
+        let existingAgyHooks: [String: Any] = [
+            "lint-checker": [
+                "PostToolUse": [
+                    [
+                        "matcher": "run_command",
+                        "hooks": [
+                            ["type": "command", "command": "./lint.sh"]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        try JSONSerialization.data(withJSONObject: existingAgyHooks, options: [.prettyPrinted]).write(to: agyURL)
 
         try installer.install(for: .claudeCode)
         try installer.install(for: .geminiCLI)
+        try installer.install(for: .antigravity)
+        try installer.install(for: .codex)
 
         #expect(installer.status(for: .claudeCode) == .installed)
         #expect(installer.status(for: .geminiCLI) == .installed)
+        #expect(installer.status(for: .antigravity) == .installed)
+        #expect(installer.status(for: .codex) == .installed)
         #expect(FileManager.default.isExecutableFile(atPath: installer.hookScriptURL.path))
         #expect(FileManager.default.isExecutableFile(atPath: installer.cliScriptURL.path))
+
+        let agyJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: agyURL)) as? [String: Any]
+        #expect(agyJSON?["lint-checker"] != nil)
+        let agyNotchPing = agyJSON?["notchping"] as? [String: Any]
+        let preInvocation = agyNotchPing?["PreInvocation"] as? [[String: Any]]
+        let postToolUse = agyNotchPing?["PostToolUse"] as? [[String: Any]]
+        let agyStop = agyNotchPing?["Stop"] as? [[String: Any]]
+        #expect(preInvocation?.first?["command"] != nil)
+        #expect(postToolUse?.first?["matcher"] as? String == "*")
+        #expect((postToolUse?.first?["hooks"] as? [[String: Any]])?.first?["command"] != nil)
+        #expect(agyStop?.first?["command"] != nil)
+
+        let codexURL = homeDir
+            .appendingPathComponent(".codex", isDirectory: true)
+            .appendingPathComponent("hooks.json")
+        let codexJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: codexURL)) as? [String: Any]
+        let codexHooks = codexJSON?["hooks"] as? [String: Any]
+        #expect(codexHooks?["UserPromptSubmit"] != nil)
+        #expect(codexHooks?["PreToolUse"] != nil)
+        #expect(codexHooks?["PermissionRequest"] != nil)
+        #expect(codexHooks?["Stop"] != nil)
+        #expect(codexHooks?["Interrupt"] != nil)
+        #expect(codexHooks?["SessionEnd"] != nil)
 
         // Verify existing user keys and user Stop hook were preserved
         let installedJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: claudeURL)) as? [String: Any]
@@ -199,14 +248,118 @@ struct AgentModuleTests {
         let stopGroups = (installedJSON?["hooks"] as? [String: Any])?["Stop"] as? [[String: Any]]
         #expect(stopGroups?.count == 2)
 
-        // Uninstall removes ONLY NotchPing entries, keeping user Stop hook intact
+        // Uninstall removes ONLY NotchPing entries, keeping user Stop hook and Antigravity lint-checker intact
         try installer.uninstall(for: .claudeCode)
+        try installer.uninstall(for: .antigravity)
+        try installer.uninstall(for: .codex)
         #expect(installer.status(for: .claudeCode) == .notInstalled)
+        #expect(installer.status(for: .antigravity) == .notInstalled)
+        #expect(installer.status(for: .codex) == .notInstalled)
+
+        let agyAfterRemove = try JSONSerialization.jsonObject(with: Data(contentsOf: agyURL)) as? [String: Any]
+        #expect(agyAfterRemove?["lint-checker"] != nil)
+        #expect(agyAfterRemove?["notchping"] == nil)
 
         let afterRemoveJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: claudeURL)) as? [String: Any]
         #expect(afterRemoveJSON?["model"] as? String == "claude-opus-4-6")
         let remainingStopGroups = (afterRemoveJSON?["hooks"] as? [String: Any])?["Stop"] as? [[String: Any]]
         #expect(remainingStopGroups?.count == 1)
+    }
+
+    @Test("Parses Antigravity camelCase hook payloads and Stop terminationReason")
+    func parsesAntigravityHookPayloads() {
+        let preInvocationBody = Data("""
+        {
+          "conversationId": "ab6d9fa9-1a7b-41c7-821a-0aab6e1eaec3",
+          "workspacePaths": ["/Users/dev/projects/ping"],
+          "hookEventName": "PreInvocation",
+          "cwd": "/Users/dev/projects/ping"
+        }
+        """.utf8)
+        let preInvocation = AgentEventPayload.parse(
+            body: preInvocationBody,
+            query: ["agent": "antigravity", "state": "running"]
+        )
+        #expect(preInvocation?.agent == .antigravity)
+        #expect(preInvocation?.sessionID == "ab6d9fa9-1a7b-41c7-821a-0aab6e1eaec3")
+        #expect(preInvocation?.project == "ping")
+        #expect(preInvocation?.state == .running)
+
+        let postToolBody = Data("""
+        {
+          "conversationId": "ab6d9fa9-1a7b-41c7-821a-0aab6e1eaec3",
+          "workspacePaths": ["/Users/dev/projects/ping"],
+          "hookEventName": "PostToolUse",
+          "toolCall": {
+            "id": "toolu_01",
+            "name": "run_command"
+          }
+        }
+        """.utf8)
+        let postTool = AgentEventPayload.parse(
+            body: postToolBody,
+            query: ["agent": "antigravity"]
+        )
+        #expect(postTool?.agent == .antigravity)
+        #expect(postTool?.project == "ping")
+        #expect(postTool?.label == "run_command")
+        #expect(postTool?.state == .running)
+
+        let errorStopBody = Data("""
+        {
+          "conversationId": "ab6d9fa9-1a7b-41c7-821a-0aab6e1eaec3",
+          "hookEventName": "Stop",
+          "terminationReason": "ERROR",
+          "error": "model timeout"
+        }
+        """.utf8)
+        let errorStop = AgentEventPayload.parse(
+            body: errorStopBody,
+            query: ["agent": "antigravity", "state": "done"]
+        )
+        #expect(errorStop?.state == .error)
+
+        let canceledStopBody = Data("""
+        {
+          "conversationId": "ab6d9fa9-1a7b-41c7-821a-0aab6e1eaec3",
+          "hookEventName": "Stop",
+          "terminationReason": "USER_CANCELED"
+        }
+        """.utf8)
+        let canceledStop = AgentEventPayload.parse(
+            body: canceledStopBody,
+            query: ["agent": "antigravity", "state": "done"]
+        )
+        #expect(canceledStop?.state == .clear)
+    }
+
+    @Test("Infers Codex lifecycle hook events including Interrupt")
+    func parsesCodexHookEvents() {
+        let interruptBody = Data("""
+        {
+          "session_id": "thr_123",
+          "cwd": "/Users/dev/projects/ping",
+          "hook_event_name": "Interrupt"
+        }
+        """.utf8)
+        let parsedInterrupt = AgentEventPayload.parse(body: interruptBody, query: ["agent": "codex"])
+        #expect(parsedInterrupt?.agent == .codex)
+        #expect(parsedInterrupt?.sessionID == "thr_123")
+        #expect(parsedInterrupt?.project == "ping")
+        #expect(parsedInterrupt?.state == .clear)
+
+        let permissionBody = Data("""
+        {
+          "session_id": "thr_123",
+          "cwd": "/Users/dev/projects/ping",
+          "tool_name": "Bash",
+          "hook_event_name": "PermissionRequest"
+        }
+        """.utf8)
+        let parsedPermission = AgentEventPayload.parse(body: permissionBody, query: ["agent": "codex"])
+        #expect(parsedPermission?.agent == .codex)
+        #expect(parsedPermission?.state == .attention)
+        #expect(parsedPermission?.label == "Bash")
     }
 
     private func _sendOverUnixSocket(path: String, payload: Data, expectReply: Bool) throws -> String {

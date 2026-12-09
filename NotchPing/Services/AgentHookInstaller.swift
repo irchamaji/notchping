@@ -4,6 +4,8 @@ import Foundation
 nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable {
     case claudeCode
     case geminiCLI
+    case antigravity
+    case codex
 
     var id: String { rawValue }
 
@@ -12,7 +14,11 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
         case .claudeCode:
             "Claude Code"
         case .geminiCLI:
-            "Gemini CLI / Antigravity"
+            "Gemini CLI"
+        case .antigravity:
+            "Antigravity"
+        case .codex:
+            "Codex"
         }
     }
 
@@ -22,6 +28,10 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
             "~/.claude/settings.json"
         case .geminiCLI:
             "~/.gemini/settings.json"
+        case .antigravity:
+            "~/.gemini/config/hooks.json"
+        case .codex:
+            "~/.codex/hooks.json"
         }
     }
 
@@ -31,6 +41,20 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
             "claude"
         case .geminiCLI:
             "gemini"
+        case .antigravity:
+            "antigravity"
+        case .codex:
+            "codex"
+        }
+    }
+
+    /// Top-level JSON key holding the event map (`hooks` for Claude/Gemini/Codex, named hook key for Antigravity).
+    var rootHooksKey: String {
+        switch self {
+        case .claudeCode, .geminiCLI, .codex:
+            "hooks"
+        case .antigravity:
+            "notchping"
         }
     }
 
@@ -38,30 +62,53 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
         let eventName: String
         let state: String
         let matcher: String?
+        let isGrouped: Bool
+
+        init(eventName: String, state: String, matcher: String? = nil, isGrouped: Bool = true) {
+            self.eventName = eventName
+            self.state = state
+            self.matcher = matcher
+            self.isGrouped = isGrouped
+        }
     }
 
     var hookSpecs: [HookSpec] {
         switch self {
         case .claudeCode:
             [
-                HookSpec(eventName: "UserPromptSubmit", state: "running", matcher: nil),
-                HookSpec(eventName: "PreToolUse", state: "running", matcher: nil),
-                HookSpec(eventName: "PermissionRequest", state: "attention", matcher: nil),
+                HookSpec(eventName: "UserPromptSubmit", state: "running"),
+                HookSpec(eventName: "PreToolUse", state: "running"),
+                HookSpec(eventName: "PermissionRequest", state: "attention"),
                 HookSpec(
                     eventName: "Notification",
                     state: "attention",
                     matcher: "permission_prompt|elicitation_dialog"
                 ),
-                HookSpec(eventName: "Stop", state: "done", matcher: nil),
-                HookSpec(eventName: "SessionEnd", state: "clear", matcher: nil),
+                HookSpec(eventName: "Stop", state: "done"),
+                HookSpec(eventName: "SessionEnd", state: "clear"),
             ]
         case .geminiCLI:
             [
-                HookSpec(eventName: "BeforeAgent", state: "running", matcher: nil),
-                HookSpec(eventName: "BeforeTool", state: "running", matcher: nil),
-                HookSpec(eventName: "Notification", state: "attention", matcher: nil),
-                HookSpec(eventName: "AfterAgent", state: "done", matcher: nil),
-                HookSpec(eventName: "SessionEnd", state: "clear", matcher: nil),
+                HookSpec(eventName: "BeforeAgent", state: "running"),
+                HookSpec(eventName: "BeforeTool", state: "running"),
+                HookSpec(eventName: "Notification", state: "attention"),
+                HookSpec(eventName: "AfterAgent", state: "done"),
+                HookSpec(eventName: "SessionEnd", state: "clear"),
+            ]
+        case .antigravity:
+            [
+                HookSpec(eventName: "PreInvocation", state: "running", isGrouped: false),
+                HookSpec(eventName: "PostToolUse", state: "running", matcher: "*", isGrouped: true),
+                HookSpec(eventName: "Stop", state: "done", isGrouped: false),
+            ]
+        case .codex:
+            [
+                HookSpec(eventName: "UserPromptSubmit", state: "running"),
+                HookSpec(eventName: "PreToolUse", state: "running"),
+                HookSpec(eventName: "PermissionRequest", state: "attention"),
+                HookSpec(eventName: "Stop", state: "done"),
+                HookSpec(eventName: "Interrupt", state: "clear"),
+                HookSpec(eventName: "SessionEnd", state: "clear"),
             ]
         }
     }
@@ -74,7 +121,8 @@ nonisolated enum AgentHookStatus: Equatable, Sendable {
 }
 
 /// Manages helper scripts (`notch-agent-hook.sh`, `notchctl`) and non-destructive JSON hook installation
-/// for Claude Code (`~/.claude/settings.json`) and Gemini CLI (`~/.gemini/settings.json`).
+/// for Claude Code (`~/.claude/settings.json`), Gemini CLI (`~/.gemini/settings.json`),
+/// Antigravity (`~/.gemini/config/hooks.json`), and Codex (`~/.codex/hooks.json`).
 nonisolated struct AgentHookInstaller: Sendable {
     static let HOOK_SCRIPT_FILENAME = "notch-agent-hook.sh"
     static let CLI_SCRIPT_FILENAME = "notchctl"
@@ -117,6 +165,15 @@ nonisolated struct AgentHookInstaller: Sendable {
             homeDirectory
                 .appendingPathComponent(".gemini", isDirectory: true)
                 .appendingPathComponent("settings.json")
+        case .antigravity:
+            homeDirectory
+                .appendingPathComponent(".gemini", isDirectory: true)
+                .appendingPathComponent("config", isDirectory: true)
+                .appendingPathComponent("hooks.json")
+        case .codex:
+            homeDirectory
+                .appendingPathComponent(".codex", isDirectory: true)
+                .appendingPathComponent("hooks.json")
         }
     }
 
@@ -142,15 +199,15 @@ nonisolated struct AgentHookInstaller: Sendable {
 
         do {
             let root = try _readJSONObject(at: url)
-            guard let hooks = root["hooks"] as? [String: Any] else {
+            guard let hooks = root[integration.rootHooksKey] as? [String: Any] else {
                 return .notInstalled
             }
 
             let allPresent = integration.hookSpecs.allSatisfy { spec in
-                guard let groups = hooks[spec.eventName] as? [[String: Any]] else {
+                guard let entries = hooks[spec.eventName] as? [[String: Any]] else {
                     return false
                 }
-                return groups.contains { _groupContainsManagedHook($0) }
+                return entries.contains { _entryContainsManagedHook($0, isGrouped: spec.isGrouped) }
             }
             return allPresent ? .installed : .notInstalled
         } catch {
@@ -171,30 +228,19 @@ nonisolated struct AgentHookInstaller: Sendable {
         var root = FileManager.default.fileExists(atPath: url.path)
             ? try _readJSONObject(at: url)
             : [:]
-        var hooks = (root["hooks"] as? [String: Any]) ?? [:]
+        var hooks = (root[integration.rootHooksKey] as? [String: Any]) ?? [:]
 
         for spec in integration.hookSpecs {
-            var groups = (hooks[spec.eventName] as? [[String: Any]]) ?? []
+            var entries = (hooks[spec.eventName] as? [[String: Any]]) ?? []
             // Remove any previous NotchPing entry for this event before appending the fresh one.
-            groups.removeAll { _groupContainsManagedHook($0) }
+            entries.removeAll { _entryContainsManagedHook($0, isGrouped: spec.isGrouped) }
 
             let command = "\"\(hookScriptURL.path)\" \(integration.agentArgument) \(spec.state)"
-            var entry: [String: Any] = [
-                "hooks": [
-                    [
-                        "type": "command",
-                        "command": command,
-                    ]
-                ]
-            ]
-            if let matcher = spec.matcher {
-                entry["matcher"] = matcher
-            }
-            groups.append(entry)
-            hooks[spec.eventName] = groups
+            entries.append(_makeHookEntry(for: spec, command: command))
+            hooks[spec.eventName] = entries
         }
 
-        root["hooks"] = hooks
+        root[integration.rootHooksKey] = hooks
         try _writeJSONObject(root, to: url)
     }
 
@@ -206,26 +252,26 @@ nonisolated struct AgentHookInstaller: Sendable {
         }
 
         var root = try _readJSONObject(at: url)
-        guard var hooks = root["hooks"] as? [String: Any] else {
+        guard var hooks = root[integration.rootHooksKey] as? [String: Any] else {
             return
         }
 
         for spec in integration.hookSpecs {
-            guard var groups = hooks[spec.eventName] as? [[String: Any]] else {
+            guard var entries = hooks[spec.eventName] as? [[String: Any]] else {
                 continue
             }
-            groups.removeAll { _groupContainsManagedHook($0) }
-            if groups.isEmpty {
+            entries.removeAll { _entryContainsManagedHook($0, isGrouped: spec.isGrouped) }
+            if entries.isEmpty {
                 hooks.removeValue(forKey: spec.eventName)
             } else {
-                hooks[spec.eventName] = groups
+                hooks[spec.eventName] = entries
             }
         }
 
         if hooks.isEmpty {
-            root.removeValue(forKey: "hooks")
+            root.removeValue(forKey: integration.rootHooksKey)
         } else {
-            root["hooks"] = hooks
+            root[integration.rootHooksKey] = hooks
         }
 
         try _writeJSONObject(root, to: url)
@@ -235,8 +281,27 @@ nonisolated struct AgentHookInstaller: Sendable {
         "\"\(cliScriptURL.path)\" wrap --label \"Build\" -- sleep 5"
     }
 
-    private func _groupContainsManagedHook(_ group: [String: Any]) -> Bool {
-        guard let innerHooks = group["hooks"] as? [[String: Any]] else {
+    private func _makeHookEntry(for spec: AgentIntegration.HookSpec, command: String) -> [String: Any] {
+        let handler: [String: Any] = [
+            "type": "command",
+            "command": command,
+        ]
+        guard spec.isGrouped else {
+            return handler
+        }
+        var group: [String: Any] = ["hooks": [handler]]
+        if let matcher = spec.matcher {
+            group["matcher"] = matcher
+        }
+        return group
+    }
+
+    private func _entryContainsManagedHook(_ entry: [String: Any], isGrouped: Bool) -> Bool {
+        if !isGrouped {
+            guard let command = entry["command"] as? String else { return false }
+            return command.contains(Self.HOOK_SCRIPT_FILENAME)
+        }
+        guard let innerHooks = entry["hooks"] as? [[String: Any]] else {
             return false
         }
         return innerHooks.contains { hook in
@@ -279,25 +344,30 @@ nonisolated struct AgentHookInstaller: Sendable {
         let escapedSocket = _shellDoubleQuoted(socketPath)
         return """
         #!/bin/sh
-        # Managed by NotchPing. Forwards Claude Code / Gemini CLI hook payloads to NotchPing's local Unix socket.
+        # Managed by NotchPing. Forwards Claude Code / Gemini CLI / Antigravity / Codex hook payloads to NotchPing's local Unix socket.
         AGENT="${1:-agent}"
         STATE="${2:-running}"
         SOCK="\(escapedSocket)"
-        [ -S "$SOCK" ] || exit 0
-        if [ -t 0 ]; then
-          /usr/bin/curl -sS --max-time 0.4 --unix-socket "$SOCK" \\
-            -X POST "http://localhost/hook" \\
-            --url-query "agent=${AGENT}" \\
-            --url-query "state=${STATE}" \\
-            -H "Content-Type: application/json" \\
-            --data '{}' >/dev/null 2>&1 || true
-        else
-          /usr/bin/curl -sS --max-time 0.4 --unix-socket "$SOCK" \\
-            -X POST "http://localhost/hook" \\
-            --url-query "agent=${AGENT}" \\
-            --url-query "state=${STATE}" \\
-            -H "Content-Type: application/json" \\
-            --data-binary @- >/dev/null 2>&1 || true
+        if [ -S "$SOCK" ]; then
+          if [ -t 0 ]; then
+            /usr/bin/curl -sS --max-time 0.4 --unix-socket "$SOCK" \\
+              -X POST "http://localhost/hook" \\
+              --url-query "agent=${AGENT}" \\
+              --url-query "state=${STATE}" \\
+              -H "Content-Type: application/json" \\
+              --data '{}' >/dev/null 2>&1 || true
+          else
+            /usr/bin/curl -sS --max-time 0.4 --unix-socket "$SOCK" \\
+              -X POST "http://localhost/hook" \\
+              --url-query "agent=${AGENT}" \\
+              --url-query "state=${STATE}" \\
+              -H "Content-Type: application/json" \\
+              --data-binary @- >/dev/null 2>&1 || true
+          fi
+        fi
+        # Antigravity parses hook stdout strictly as protojson JSON.
+        if [ "$AGENT" = "antigravity" ]; then
+          printf '{}\\n'
         fi
         exit 0
         """

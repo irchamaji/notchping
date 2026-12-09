@@ -1,6 +1,6 @@
 # NotchPing
 
-Minimal, open-source macOS ambient notch monitor that turns your MacBook physical notch outline into a unified peripheral status indicator for **network latency (ICMP Ping)** and **AI coding agents** (Claude Code, Gemini CLI / Antigravity, and generic CLI scripts).
+Minimal, open-source macOS ambient notch monitor that turns your MacBook physical notch outline into a unified peripheral status indicator for **network latency (ICMP Ping)** and **AI coding agents** (Claude Code, Gemini CLI, Antigravity, Codex, and generic CLI scripts).
 
 <p align="center">
   <img src="docs/demo.gif" alt="NotchPing ambient notch stroke animation showing healthy green fade-out, moderate yellow beat, high/RTO red beat, and hover latency pill" width="760" />
@@ -18,7 +18,7 @@ Minimal, open-source macOS ambient notch monitor that turns your MacBook physica
   6. **Ping Healthy (`< 50 ms`):** Green sweep on startup/recovery, then fades out so the notch stays invisible when idle.
 - **AI Agent Integrations & Local Unix Socket:**
   - Local `0600` Unix domain socket (`~/Library/Application Support/NotchPing/agent.sock`) accepting both HTTP POST (`curl --unix-socket`) and raw JSON lines (`nc -U`), with auto-TTL and PID exit watchers.
-  - **One-click Hook Setup** in Settings (non-destructive JSON merge) for **Claude Code** (`~/.claude/settings.json`) and **Gemini CLI / Antigravity** (`~/.gemini/settings.json`).
+  - **One-click Hook Setup** in Settings (non-destructive JSON merge) for **Claude Code** (`~/.claude/settings.json`), **Gemini CLI** (`~/.gemini/settings.json`), **Antigravity** (`~/.gemini/config/hooks.json`), and **Codex** (`~/.codex/hooks.json`).
   - **Generic CLI (`notchctl`):** Send manual states (`running`, `attention`, `done`, `error`, `clear`) or wrap any command (`notchctl wrap --label "Build" -- xcodebuild ...`).
 - **Merged Hover Status Pill:** Hover over the notch to reveal live latency and active AI agent status in a compact capsule without intercepting clicks.
 - **Fullscreen Auto-Hide:** Automatically hides during fullscreen videos (YouTube, movies, native fullscreen Spaces).
@@ -42,10 +42,10 @@ Download the latest `NotchPing-<version>.dmg` from [GitHub Releases](https://git
 
 Open **Settings (`⌘,`) → AI Agents**:
 
-- **Claude Code / Gemini CLI:** Click **Install Hooks** to safely merge lifecycle hooks into `~/.claude/settings.json` or `~/.gemini/settings.json` without touching your other settings or hooks.
+- **Claude Code / Gemini CLI / Antigravity / Codex:** Click **Install Hooks** to safely merge lifecycle hooks into `~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.gemini/config/hooks.json`, or `~/.codex/hooks.json` without touching your other settings or hooks.
 - **Generic CLI / Scripts (`notchctl`):**
   ```bash
-  # Wrap any build, deploy, or Codex/CLI command
+  # Wrap any build, deploy, or CLI command
   "$HOME/Library/Application Support/NotchPing/notchctl" wrap --label "Build" -- xcodebuild ...
 
   # Or push explicit states

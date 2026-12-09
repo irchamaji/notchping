@@ -118,7 +118,7 @@ struct AgentSettingsView: View {
 
             Section("Generic CLI & Scripts") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Use notchctl from Codex, build scripts, or custom hooks over the local Unix socket.")
+                    Text("Use notchctl from build scripts, CI tasks, or custom hooks over the local Unix socket.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 

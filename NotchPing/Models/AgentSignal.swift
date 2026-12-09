@@ -150,9 +150,19 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
             }
         }
 
-        let rawState = query["state"]
+        let hookEvent = (json["hook_event_name"] as? String)
+            ?? (json["hookEventName"] as? String)
+        var rawState = query["state"]
             ?? (json["state"] as? String)
-            ?? _inferState(fromHookEvent: json["hook_event_name"] as? String, notificationType: notificationType)
+            ?? _inferState(fromHookEvent: hookEvent, notificationType: notificationType)
+        if hookEvent == "Stop" || rawState?.lowercased() == "done" {
+            let terminationReason = _nonEmpty(json["terminationReason"] as? String)?.uppercased()
+            if terminationReason == "USER_CANCELED" {
+                rawState = "clear"
+            } else if terminationReason == "ERROR" || _nonEmpty(json["error"] as? String) != nil {
+                rawState = "error"
+            }
+        }
         guard let state = AgentState.parse(rawState) else {
             return nil
         }
@@ -169,17 +179,20 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
             ?? _nonEmpty(query["id"])
             ?? _nonEmpty(json["session_id"] as? String)
             ?? _nonEmpty(json["sessionId"] as? String)
+            ?? _nonEmpty(json["conversationId"] as? String)
             ?? _nonEmpty(json["id"] as? String)
         let sessionID = rawSessionID ?? rawPID.map { "pid-\($0)" } ?? "default"
 
         let rawCWD = _nonEmpty(query["cwd"])
             ?? _nonEmpty(json["cwd"] as? String)
+            ?? _nonEmpty((json["workspacePaths"] as? [String])?.first)
         let explicitProject = _nonEmpty(query["project"])
             ?? _nonEmpty(json["project"] as? String)
         let project = explicitProject ?? rawCWD.flatMap(_projectName(fromPath:))
 
         let rawTool = _nonEmpty(json["tool_name"] as? String)
             ?? _nonEmpty(json["toolName"] as? String)
+            ?? _nonEmpty((json["toolCall"] as? [String: Any])?["name"] as? String)
         let explicitLabel = _nonEmpty(query["label"])
             ?? _nonEmpty(query["detail"])
             ?? _nonEmpty(json["label"] as? String)
@@ -208,13 +221,13 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
         }
         guard let hookEvent else { return nil }
         switch hookEvent {
-        case "UserPromptSubmit", "PreToolUse", "BeforeAgent", "BeforeTool":
+        case "UserPromptSubmit", "PreToolUse", "PreInvocation", "PostToolUse", "BeforeAgent", "BeforeTool":
             return "running"
         case "PermissionRequest", "Notification":
             return "attention"
         case "Stop", "AfterAgent":
             return "done"
-        case "SessionEnd":
+        case "Interrupt", "SessionEnd":
             return "clear"
         default:
             return nil
