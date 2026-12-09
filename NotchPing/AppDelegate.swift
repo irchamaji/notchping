@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Initialize Sparkle updater on launch so automatic background checks run
         _ = updater
 
-        let controller = NotchOverlayController(monitor: monitor)
+        let controller = NotchOverlayController(monitor: monitor, settings: settings)
         controller.start()
         _overlayController = controller
 

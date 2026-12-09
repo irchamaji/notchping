@@ -7,6 +7,7 @@ final class NotchOverlayController {
     private static let _logger = Logger(subsystem: "dev.ircham.NotchPing", category: "NotchOverlayController")
 
     private let _monitor: PingMonitor
+    private let _settings: AppSettings
     private let _hoverMonitor = NotchHoverMonitor()
     private let _fullscreenDetector = FullscreenDetector()
     private let _skyLightHost = SkyLightSpaceHost()
@@ -14,8 +15,9 @@ final class NotchOverlayController {
     private var _panel: NotchOverlayPanel?
     private var _screenObserver: NSObjectProtocol?
 
-    init(monitor: PingMonitor) {
+    init(monitor: PingMonitor, settings: AppSettings) {
         self._monitor = monitor
+        self._settings = settings
     }
 
     func start() {
@@ -69,6 +71,7 @@ final class NotchOverlayController {
 
         let rootView = NotchOverlayView(
             monitor: _monitor,
+            settings: _settings,
             hoverMonitor: _hoverMonitor,
             geometry: geometry
         )

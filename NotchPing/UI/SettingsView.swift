@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var _selectedInterval: PingInterval = .oneAndHalfSeconds
     @State private var _customHostText: String = ""
     @State private var _customHostError: String?
+    @State private var _previewResetTask: Task<Void, Never>?
 
     private enum TargetPreset: Hashable {
         case cloudflare
@@ -76,6 +77,53 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Stroke Thickness")
+                            Spacer()
+                            Text(String(format: "%.2f pt", settings.strokeWidth))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(
+                            value: $settings.strokeWidth,
+                            in: AppSettings.STROKE_WIDTH_RANGE,
+                            step: 0.25
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Glow")
+                            Spacer()
+                            Text(_glowLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(
+                            value: $settings.glowIntensity,
+                            in: AppSettings.GLOW_INTENSITY_RANGE,
+                            step: 0.1
+                        )
+                    }
+                } header: {
+                    HStack {
+                        Text("Appearance")
+                        Spacer()
+                        if !settings.isDefaultAppearance {
+                            Button("Reset") {
+                                settings.resetAppearance()
+                                _triggerAppearancePreview()
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                        }
+                    }
+                }
+
                 Section("Menu Bar") {
                     Toggle("Show Menu Bar Icon", isOn: $settings.showMenuBarIcon)
 
@@ -134,6 +182,37 @@ struct SettingsView: View {
             if _selectedInterval != newValue {
                 _selectedInterval = newValue
             }
+        }
+        .onChange(of: settings.strokeWidth) { _, _ in
+            _triggerAppearancePreview()
+        }
+        .onChange(of: settings.glowIntensity) { _, _ in
+            _triggerAppearancePreview()
+        }
+        .onDisappear {
+            _previewResetTask?.cancel()
+            _previewResetTask = nil
+            settings.isPreviewingAppearance = false
+        }
+    }
+
+    private var _glowLabel: String {
+        settings.glowIntensity <= 0.001
+            ? "Off"
+            : "\(Int((settings.glowIntensity * 100).rounded()))%"
+    }
+
+    private func _triggerAppearancePreview() {
+        settings.isPreviewingAppearance = true
+        _previewResetTask?.cancel()
+        _previewResetTask = Task {
+            do {
+                try await Task.sleep(for: .milliseconds(1500))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            settings.isPreviewingAppearance = false
         }
     }
 

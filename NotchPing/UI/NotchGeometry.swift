@@ -88,3 +88,55 @@ nonisolated struct NotchGeometry: Equatable, Sendable {
         return nil
     }
 }
+
+/// Computed stroke thickness, outset, and glow metrics derived from user appearance settings.
+nonisolated struct NotchStrokeStyle: Equatable, Sendable {
+    let coreLineWidth: CGFloat
+    let beatCoreLineWidth: CGFloat
+    let baseGlowLineWidth: CGFloat
+    let beatGlowLineWidth: CGFloat
+    let baseGlowBlur: CGFloat
+    let glowOpacityScale: Double
+    let beatGlowBlurScale: CGFloat
+    let beatGlowBlurOffset: CGFloat
+    let outset: CGFloat
+    let topEdgeInset: CGFloat
+
+    var isGlowEnabled: Bool {
+        glowOpacityScale > 0.001
+    }
+
+    func beatGlowBlur(baseBlur: CGFloat) -> CGFloat {
+        baseBlur * beatGlowBlurScale + beatGlowBlurOffset
+    }
+
+    static func resolve(strokeWidth: Double, glowIntensity: Double) -> NotchStrokeStyle {
+        let clampedStroke = min(
+            AppSettings.STROKE_WIDTH_RANGE.upperBound,
+            max(AppSettings.STROKE_WIDTH_RANGE.lowerBound, strokeWidth)
+        )
+        let clampedGlow = min(
+            AppSettings.GLOW_INTENSITY_RANGE.upperBound,
+            max(AppSettings.GLOW_INTENSITY_RANGE.lowerBound, glowIntensity)
+        )
+
+        let core = CGFloat(clampedStroke)
+        let extraStroke = max(0, core - CGFloat(AppSettings.DEFAULT_STROKE_WIDTH))
+        let glowWidthScale = CGFloat(0.75 + 0.25 * clampedGlow)
+        let blurScale = CGFloat(0.65 + 0.35 * clampedGlow)
+        let blurOffset = extraStroke * 0.4
+
+        return NotchStrokeStyle(
+            coreLineWidth: core,
+            beatCoreLineWidth: core * 1.3,
+            baseGlowLineWidth: max(1.2, core * 2.4) * glowWidthScale,
+            beatGlowLineWidth: max(1.4, core * 2.8) * glowWidthScale,
+            baseGlowBlur: 1.5 * blurScale + blurOffset,
+            glowOpacityScale: clampedGlow,
+            beatGlowBlurScale: blurScale,
+            beatGlowBlurOffset: blurOffset,
+            outset: max(NotchGeometry.STROKE_OUTSET, core * 0.5),
+            topEdgeInset: max(NotchGeometry.TOP_EDGE_INSET, core * 0.5)
+        )
+    }
+}

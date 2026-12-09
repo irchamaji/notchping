@@ -10,6 +10,7 @@ struct NotchOverlayView: View {
     private static let GREEN_FADE_OUT_SECONDS = 3.5
 
     let monitor: PingMonitor
+    let settings: AppSettings
     let hoverMonitor: NotchHoverMonitor
     let geometry: NotchGeometry
 
@@ -17,6 +18,7 @@ struct NotchOverlayView: View {
 
     @State private var _categoryOpacity: Double = 0.0
     @State private var _hoverStrokeOpacity: Double = 0.0
+    @State private var _previewStrokeOpacity: Double = 0.0
     @State private var _renderedCategory: PingCategory = .connecting
     @State private var _outgoingCategory: PingCategory?
     @State private var _outgoingOpacity: Double = 0.0
@@ -32,7 +34,14 @@ struct NotchOverlayView: View {
         _renderedCategory.shouldPulse && !_reduceMotion
     }
 
-    private var _notchShape: NotchOutlineShape {
+    private var _strokeStyle: NotchStrokeStyle {
+        NotchStrokeStyle.resolve(
+            strokeWidth: settings.strokeWidth,
+            glowIntensity: settings.glowIntensity
+        )
+    }
+
+    private func _notchShape(for style: NotchStrokeStyle) -> NotchOutlineShape {
         NotchOutlineShape(
             horizontalPadding: NotchGeometry.HORIZONTAL_PADDING,
             notchWidth: geometry.notchRect.width,
@@ -40,17 +49,17 @@ struct NotchOverlayView: View {
             bottomCornerRadius: geometry.bottomCornerRadius,
             topCornerRadius: NotchGeometry.TOP_CORNER_RADIUS,
             wingLength: NotchGeometry.WING_LENGTH,
-            outset: NotchGeometry.STROKE_OUTSET,
-            topEdgeInset: NotchGeometry.TOP_EDGE_INSET
+            outset: style.outset,
+            topEdgeInset: style.topEdgeInset
         )
     }
 
     /// Quadratic horizontal taper mask so the notch U-body stays crisp while both horizontal
     /// wings gradually thin and dissolve into the top bezel.
-    private var _wingTaperMask: LinearGradient {
+    private func _wingTaperMask(for style: NotchStrokeStyle) -> LinearGradient {
         let totalWidth = max(1, geometry.panelFrame.width)
-        let leftShoulder = NotchGeometry.HORIZONTAL_PADDING - NotchGeometry.STROKE_OUTSET
-        let rightShoulder = NotchGeometry.HORIZONTAL_PADDING + geometry.notchRect.width + NotchGeometry.STROKE_OUTSET
+        let leftShoulder = NotchGeometry.HORIZONTAL_PADDING - style.outset
+        let rightShoulder = NotchGeometry.HORIZONTAL_PADDING + geometry.notchRect.width + style.outset
         let wing = NotchGeometry.WING_LENGTH
 
         func stop(_ x: CGFloat, opacity: Double) -> Gradient.Stop {
@@ -77,9 +86,13 @@ struct NotchOverlayView: View {
     }
 
     var body: some View {
-        let shape = _notchShape
+        let strokeStyle = _strokeStyle
+        let shape = _notchShape(for: strokeStyle)
         let activeCategory = _renderedCategory
-        let incomingColor = _color(for: activeCategory)
+        let isPreviewing = _previewStrokeOpacity > 0.01
+        let incomingColor = (isPreviewing && activeCategory == .paused)
+            ? _color(for: .good)
+            : _color(for: activeCategory)
         let outgoingColor = _outgoingCategory.map(_color(for:))
         let outgoingOpacity = _outgoingOpacity
         let shouldBeat = _shouldBeat
@@ -88,7 +101,7 @@ struct NotchOverlayView: View {
         let transitionStart = _transitionStartDate
         let suppressBeatsAfterDate = _suppressBeatsAfterDate
         let reduceMotion = _reduceMotion
-        let currentOpacity = max(_categoryOpacity, _hoverStrokeOpacity)
+        let currentOpacity = max(_categoryOpacity, _hoverStrokeOpacity, _previewStrokeOpacity)
 
         ZStack(alignment: .top) {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimating)) { context in
@@ -113,6 +126,7 @@ struct NotchOverlayView: View {
                                 arc,
                                 in: &graphics,
                                 color: outgoingColor,
+                                style: strokeStyle,
                                 coreOpacity: outBaseCore,
                                 glowOpacity: outBaseGlow
                             )
@@ -129,6 +143,7 @@ struct NotchOverlayView: View {
                             arc,
                             in: &graphics,
                             color: incomingColor,
+                            style: strokeStyle,
                             coreOpacity: inBaseCore,
                             glowOpacity: inBaseGlow
                         )
@@ -141,6 +156,7 @@ struct NotchOverlayView: View {
                             fullPath: fullPath,
                             in: &graphics,
                             color: incomingColor,
+                            style: strokeStyle,
                             waveCenter: sweepFront,
                             coreGain: 0.95 * fadeNearTip,
                             glowGain: 1.15 * fadeNearTip,
@@ -168,13 +184,14 @@ struct NotchOverlayView: View {
                         fullPath: fullPath,
                         in: &graphics,
                         color: incomingColor,
+                        style: strokeStyle,
                         waveCenter: waveCenter,
                         coreGain: isAlert ? 1.0 : 0.85,
                         glowGain: isAlert ? 1.25 : 0.95,
                         glowBlur: isAlert ? 2.2 : 1.8
                     )
                 }
-                .mask(_wingTaperMask)
+                .mask(_wingTaperMask(for: strokeStyle))
                 .opacity(currentOpacity)
             }
 
@@ -198,6 +215,11 @@ struct NotchOverlayView: View {
             let target = (isHovering && _category != .paused) ? 0.75 : 0.0
             withAnimation(_reduceMotion ? .none : .easeOut(duration: 0.2)) {
                 _hoverStrokeOpacity = target
+            }
+        }
+        .onChange(of: settings.isPreviewingAppearance) { _, isPreviewing in
+            withAnimation(_reduceMotion ? .none : .easeOut(duration: 0.2)) {
+                _previewStrokeOpacity = isPreviewing ? 1.0 : 0.0
             }
         }
     }
@@ -347,23 +369,33 @@ struct NotchOverlayView: View {
         _ arc: Path,
         in graphics: inout GraphicsContext,
         color: Color,
+        style: NotchStrokeStyle,
         coreOpacity: Double,
         glowOpacity: Double
     ) {
-        graphics.drawLayer { glowLayer in
-            glowLayer.opacity = glowOpacity
-            glowLayer.addFilter(.blur(radius: 1.5))
-            glowLayer.stroke(
-                arc,
-                with: .color(color),
-                style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round)
-            )
+        if style.isGlowEnabled {
+            let scaledGlowOpacity = min(1.0, glowOpacity * style.glowOpacityScale)
+            if scaledGlowOpacity > 0.001 {
+                graphics.drawLayer { glowLayer in
+                    glowLayer.opacity = scaledGlowOpacity
+                    glowLayer.addFilter(.blur(radius: style.baseGlowBlur))
+                    glowLayer.stroke(
+                        arc,
+                        with: .color(color),
+                        style: StrokeStyle(
+                            lineWidth: style.baseGlowLineWidth,
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+                }
+            }
         }
 
         graphics.stroke(
             arc,
             with: .color(color.opacity(coreOpacity)),
-            style: StrokeStyle(lineWidth: 0.5, lineCap: .round, lineJoin: .round)
+            style: StrokeStyle(lineWidth: style.coreLineWidth, lineCap: .round, lineJoin: .round)
         )
     }
 
@@ -371,22 +403,33 @@ struct NotchOverlayView: View {
         fullPath: Path,
         in graphics: inout GraphicsContext,
         color: Color,
+        style: NotchStrokeStyle,
         waveCenter: Double,
         coreGain: Double,
         glowGain: Double,
         glowBlur: CGFloat
     ) {
-        graphics.drawLayer { beatGlowLayer in
-            beatGlowLayer.addFilter(.blur(radius: glowBlur))
-            for layer in NotchBeatWave.LAYERS {
-                let ranges = NotchBeatWave.pathRanges(waveCenter: waveCenter, halfSpan: layer.halfSpan)
-                for range in ranges {
-                    let arc = fullPath.trimmedPath(from: range.lowerBound, to: range.upperBound)
-                    beatGlowLayer.stroke(
-                        arc,
-                        with: .color(color.opacity(layer.glowOpacity * glowGain)),
-                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
-                    )
+        if style.isGlowEnabled {
+            let effectiveGlowGain = glowGain * style.glowOpacityScale
+            if effectiveGlowGain > 0.001 {
+                graphics.drawLayer { beatGlowLayer in
+                    beatGlowLayer.addFilter(.blur(radius: style.beatGlowBlur(baseBlur: glowBlur)))
+                    for layer in NotchBeatWave.LAYERS {
+                        let ranges = NotchBeatWave.pathRanges(waveCenter: waveCenter, halfSpan: layer.halfSpan)
+                        let opacity = min(1.0, layer.glowOpacity * effectiveGlowGain)
+                        for range in ranges {
+                            let arc = fullPath.trimmedPath(from: range.lowerBound, to: range.upperBound)
+                            beatGlowLayer.stroke(
+                                arc,
+                                with: .color(color.opacity(opacity)),
+                                style: StrokeStyle(
+                                    lineWidth: style.beatGlowLineWidth,
+                                    lineCap: .round,
+                                    lineJoin: .round
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -398,7 +441,7 @@ struct NotchOverlayView: View {
                 graphics.stroke(
                     arc,
                     with: .color(color.opacity(layer.coreOpacity * coreGain)),
-                    style: StrokeStyle(lineWidth: 0.65, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: style.beatCoreLineWidth, lineCap: .round, lineJoin: .round)
                 )
             }
         }

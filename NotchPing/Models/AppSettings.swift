@@ -4,7 +4,15 @@ import Observation
 /// Persistent user preferences for NotchPing.
 @Observable
 final class AppSettings {
+    nonisolated static let DEFAULT_STROKE_WIDTH: Double = 0.5
+    nonisolated static let STROKE_WIDTH_RANGE: ClosedRange<Double> = 0.5...3.0
+
+    nonisolated static let DEFAULT_GLOW_INTENSITY: Double = 1.0
+    nonisolated static let GLOW_INTENSITY_RANGE: ClosedRange<Double> = 0.0...2.5
+
     private static let SHOW_MENU_BAR_ICON_KEY = "notchping.showMenuBarIcon"
+    private static let STROKE_WIDTH_KEY = "notchping.strokeWidth"
+    private static let GLOW_INTENSITY_KEY = "notchping.glowIntensity"
 
     private let _defaults: UserDefaults
 
@@ -14,6 +22,36 @@ final class AppSettings {
         }
     }
 
+    var strokeWidth: Double {
+        didSet {
+            let clamped = Self.clamp(strokeWidth, to: Self.STROKE_WIDTH_RANGE)
+            if clamped != strokeWidth {
+                strokeWidth = clamped
+                return
+            }
+            _defaults.set(clamped, forKey: Self.STROKE_WIDTH_KEY)
+        }
+    }
+
+    var glowIntensity: Double {
+        didSet {
+            let clamped = Self.clamp(glowIntensity, to: Self.GLOW_INTENSITY_RANGE)
+            if clamped != glowIntensity {
+                glowIntensity = clamped
+                return
+            }
+            _defaults.set(clamped, forKey: Self.GLOW_INTENSITY_KEY)
+        }
+    }
+
+    /// Transient flag toggled while adjusting appearance sliders so the notch stroke stays visible for live preview.
+    var isPreviewingAppearance: Bool = false
+
+    var isDefaultAppearance: Bool {
+        abs(strokeWidth - Self.DEFAULT_STROKE_WIDTH) < 0.001
+            && abs(glowIntensity - Self.DEFAULT_GLOW_INTENSITY) < 0.001
+    }
+
     init(defaults: UserDefaults = .standard) {
         self._defaults = defaults
         if defaults.object(forKey: Self.SHOW_MENU_BAR_ICON_KEY) == nil {
@@ -21,5 +59,33 @@ final class AppSettings {
         } else {
             self.showMenuBarIcon = defaults.bool(forKey: Self.SHOW_MENU_BAR_ICON_KEY)
         }
+
+        if defaults.object(forKey: Self.STROKE_WIDTH_KEY) == nil {
+            self.strokeWidth = Self.DEFAULT_STROKE_WIDTH
+        } else {
+            self.strokeWidth = Self.clamp(
+                defaults.double(forKey: Self.STROKE_WIDTH_KEY),
+                to: Self.STROKE_WIDTH_RANGE
+            )
+        }
+
+        if defaults.object(forKey: Self.GLOW_INTENSITY_KEY) == nil {
+            self.glowIntensity = Self.DEFAULT_GLOW_INTENSITY
+        } else {
+            self.glowIntensity = Self.clamp(
+                defaults.double(forKey: Self.GLOW_INTENSITY_KEY),
+                to: Self.GLOW_INTENSITY_RANGE
+            )
+        }
+    }
+
+    func resetAppearance() {
+        strokeWidth = Self.DEFAULT_STROKE_WIDTH
+        glowIntensity = Self.DEFAULT_GLOW_INTENSITY
+    }
+
+    private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        guard value.isFinite else { return range.lowerBound }
+        return min(range.upperBound, max(range.lowerBound, value))
     }
 }

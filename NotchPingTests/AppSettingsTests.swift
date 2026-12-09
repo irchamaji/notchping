@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import NotchPing
@@ -20,5 +21,66 @@ struct AppSettingsTests {
 
         let reloaded = AppSettings(defaults: defaults)
         #expect(!reloaded.showMenuBarIcon)
+    }
+
+    @Test("Persists, clamps, and resets stroke thickness and glow intensity")
+    func appearanceSettingsPersistenceAndClamping() {
+        let suiteName = "dev.ircham.NotchPingTests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Failed to create isolated UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.strokeWidth == AppSettings.DEFAULT_STROKE_WIDTH)
+        #expect(settings.glowIntensity == AppSettings.DEFAULT_GLOW_INTENSITY)
+        #expect(settings.isDefaultAppearance)
+
+        settings.strokeWidth = 1.75
+        settings.glowIntensity = 1.8
+        #expect(!settings.isDefaultAppearance)
+
+        let reloaded = AppSettings(defaults: defaults)
+        #expect(abs(reloaded.strokeWidth - 1.75) < 1e-9)
+        #expect(abs(reloaded.glowIntensity - 1.8) < 1e-9)
+
+        reloaded.strokeWidth = 99.0
+        reloaded.glowIntensity = -5.0
+        #expect(reloaded.strokeWidth == AppSettings.STROKE_WIDTH_RANGE.upperBound)
+        #expect(reloaded.glowIntensity == AppSettings.GLOW_INTENSITY_RANGE.lowerBound)
+
+        reloaded.resetAppearance()
+        #expect(reloaded.isDefaultAppearance)
+        #expect(reloaded.strokeWidth == AppSettings.DEFAULT_STROKE_WIDTH)
+        #expect(reloaded.glowIntensity == AppSettings.DEFAULT_GLOW_INTENSITY)
+    }
+
+    @Test("Resolves stroke style accurately for default, thick, and glow-off configurations")
+    func strokeStyleResolution() {
+        let defaults = NotchStrokeStyle.resolve(
+            strokeWidth: AppSettings.DEFAULT_STROKE_WIDTH,
+            glowIntensity: AppSettings.DEFAULT_GLOW_INTENSITY
+        )
+        #expect(abs(defaults.coreLineWidth - 0.5) < 1e-9)
+        #expect(abs(defaults.beatCoreLineWidth - 0.65) < 1e-9)
+        #expect(abs(defaults.baseGlowLineWidth - 1.2) < 1e-9)
+        #expect(abs(defaults.beatGlowLineWidth - 1.4) < 1e-9)
+        #expect(abs(defaults.baseGlowBlur - 1.5) < 1e-9)
+        #expect(abs(defaults.beatGlowBlur(baseBlur: 2.2) - 2.2) < 1e-9)
+        #expect(abs(defaults.outset - 0.25) < 1e-9)
+        #expect(abs(defaults.topEdgeInset - 0.5) < 1e-9)
+        #expect(defaults.isGlowEnabled)
+
+        let bold = NotchStrokeStyle.resolve(strokeWidth: 2.0, glowIntensity: 2.0)
+        #expect(abs(bold.coreLineWidth - 2.0) < 1e-9)
+        #expect(abs(bold.outset - 1.0) < 1e-9)
+        #expect(abs(bold.topEdgeInset - 1.0) < 1e-9)
+        #expect(bold.baseGlowBlur > defaults.baseGlowBlur)
+        #expect(bold.baseGlowLineWidth > defaults.baseGlowLineWidth)
+
+        let noGlow = NotchStrokeStyle.resolve(strokeWidth: 1.5, glowIntensity: 0.0)
+        #expect(!noGlow.isGlowEnabled)
+        #expect(abs(noGlow.coreLineWidth - 1.5) < 1e-9)
     }
 }
