@@ -10,6 +10,8 @@ struct NotchPingApp: App {
         MenuBarExtra(isInserted: $settings.showMenuBarIcon) {
             MenuBarMenuView(
                 monitor: _appDelegate.monitor,
+                agentMonitor: _appDelegate.agentMonitor,
+                settings: _appDelegate.settings,
                 updater: _appDelegate.updater,
                 onOpenSettings: _appDelegate.showSettings
             )
@@ -22,12 +24,20 @@ struct NotchPingApp: App {
 
     private var _menuBarSymbol: String {
         switch _appDelegate.monitor.status {
-        case .paused:
-            "pause.circle"
         case .timeout:
-            "exclamationmark.circle"
+            return "exclamationmark.circle"
+        case .paused:
+            if _appDelegate.settings.aiAgentsEnabled, _appDelegate.agentMonitor.topSession != nil {
+                return "sparkles"
+            }
+            return "pause.circle"
         case .connecting, .good, .moderate, .high:
-            "waveform.path.ecg"
+            if _appDelegate.settings.aiAgentsEnabled,
+               let top = _appDelegate.agentMonitor.topSession,
+               top.state == .attention || top.state == .error {
+                return "sparkles"
+            }
+            return "waveform.path.ecg"
         }
     }
 }

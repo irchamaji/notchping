@@ -4,12 +4,28 @@ import SwiftUI
 /// Compact native menu bar dropdown for switching targets, intervals, and quitting.
 struct MenuBarMenuView: View {
     let monitor: PingMonitor
+    let agentMonitor: AgentMonitor
+    let settings: AppSettings
     let updater: UpdateController
     let onOpenSettings: () -> Void
 
     var body: some View {
         Text(monitor.menuHeader)
         Text(monitor.statistics.menuSummary)
+
+        if settings.aiAgentsEnabled, !agentMonitor.activeSessions.isEmpty {
+            Divider()
+
+            Section("AI Agents") {
+                ForEach(agentMonitor.activeSessions) { session in
+                    Text(session.menuSummary)
+                }
+
+                Button("Clear AI Agents") {
+                    agentMonitor.clearAll()
+                }
+            }
+        }
 
         Divider()
 

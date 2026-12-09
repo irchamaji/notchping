@@ -22,7 +22,16 @@ final class PingMonitor {
     private(set) var lastCustomHost: String?
     private(set) var interval: PingInterval
     private(set) var isPaused = false
-    private(set) var status: PingStatus = .connecting
+    private(set) var status: PingStatus = .connecting {
+        didSet {
+            if oldValue.category != status.category {
+                categoryChangedAt = .now
+                categoryTransitionToken &+= 1
+            }
+        }
+    }
+    private(set) var categoryChangedAt: Date = .now
+    private(set) var categoryTransitionToken: UInt64 = 0
     private(set) var statistics: PingStatistics = .empty
 
     init(client: ICMPPingClient = ICMPPingClient(), defaults: UserDefaults = .standard) {

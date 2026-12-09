@@ -4,6 +4,8 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let settings = AppSettings()
     let monitor = PingMonitor()
+    let agentMonitor = AgentMonitor()
+    private(set) lazy var hookInstaller = AgentHookInstaller(socketPath: agentMonitor.socketPath)
     private(set) lazy var updater: UpdateController = UpdateController(startingUpdater: !_isRunningUnderTests)
 
     private var _overlayController: NotchOverlayController?
@@ -21,16 +23,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Initialize Sparkle updater on launch so automatic background checks run
         _ = updater
 
-        let controller = NotchOverlayController(monitor: monitor, settings: settings)
+        let controller = NotchOverlayController(
+            monitor: monitor,
+            agentMonitor: agentMonitor,
+            settings: settings
+        )
         controller.start()
         _overlayController = controller
 
         _settingsController = SettingsWindowController(
             monitor: monitor,
+            agentMonitor: agentMonitor,
+            hookInstaller: hookInstaller,
             settings: settings,
             updater: updater
         )
         monitor.start()
+
+        if settings.aiAgentsEnabled {
+            try? hookInstaller.ensureHelperScriptsInstalled()
+            agentMonitor.start()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -41,13 +54,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         monitor.stop()
+        agentMonitor.stop()
         _overlayController?.stop()
+    }
+
+    func syncAgentMonitorState() {
+        if settings.aiAgentsEnabled {
+            try? hookInstaller.ensureHelperScriptsInstalled()
+            agentMonitor.start()
+        } else {
+            agentMonitor.stop()
+        }
     }
 
     func showSettings() {
         if _settingsController == nil {
             _settingsController = SettingsWindowController(
                 monitor: monitor,
+                agentMonitor: agentMonitor,
+                hookInstaller: hookInstaller,
                 settings: settings,
                 updater: updater
             )

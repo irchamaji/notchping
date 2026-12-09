@@ -1,6 +1,6 @@
 # NotchPing
 
-Minimal, open-source macOS ping monitor that turns your MacBook notch outline into an ambient latency indicator.
+Minimal, open-source macOS ambient notch monitor that turns your MacBook physical notch outline into a unified peripheral status indicator for **network latency (ICMP Ping)** and **AI coding agents** (Claude Code, Gemini CLI / Antigravity, and generic CLI scripts).
 
 <p align="center">
   <img src="docs/demo.gif" alt="NotchPing ambient notch stroke animation showing healthy green fade-out, moderate yellow beat, high/RTO red beat, and hover latency pill" width="760" />
@@ -8,14 +8,21 @@ Minimal, open-source macOS ping monitor that turns your MacBook notch outline in
 
 ## Features
 
-- **Ambient Winged Notch Hairline (`‾\_/‾`):** 0.5pt Retina hairline with tapered horizontal tips and subtle glow:
-  - **Color transitions** sweep symmetrically outward from the center bottom along a leading beat pulse.
-  - **Green (`< 50 ms`):** Sweeps in on startup or recovery, holds briefly, then fades out smoothly so the notch stays invisible when healthy.
-  - **Yellow (`50–120 ms`):** Stays visible with a calm symmetrical beat radiating outward from center.
-  - **Red (`> 120 ms` / RTO / loss):** Stays visible with a firmer symmetrical center-outward beat.
-- **Hover Latency Pill:** Hover over the notch to reveal live latency (`26 ms` / `RTO`) and softly preview the hairline without intercepting clicks.
+- **Ambient Winged Notch Hairline (`‾\_/‾`):** Customizable Retina hairline (`0.50–3.00 pt`) with tapered horizontal tips, adjustable glow, and SkyLight Space pinning so the stroke stays locked to the physical notch across Space swipes.
+- **Unified Priority Queue Compositor:** Multiple signal modules share the notch cleanly without overlapping:
+  1. **Ping Alert (`> 120 ms` / RTO / loss):** Red urgent symmetrical beat.
+  2. **AI Needs Approval / Error:** Amber / Red rapid **2x burst** wave (`0.15s` stagger) repeating until resolved.
+  3. **AI Running:** Cyan calm symmetrical beat while an agent is thinking or executing tools.
+  4. **Ping Moderate (`50–120 ms`):** Yellow calm symmetrical beat.
+  5. **AI Done:** Green **2x burst** wave that holds briefly and fades out cleanly.
+  6. **Ping Healthy (`< 50 ms`):** Green sweep on startup/recovery, then fades out so the notch stays invisible when idle.
+- **AI Agent Integrations & Local Unix Socket:**
+  - Local `0600` Unix domain socket (`~/Library/Application Support/NotchPing/agent.sock`) accepting both HTTP POST (`curl --unix-socket`) and raw JSON lines (`nc -U`), with auto-TTL and PID exit watchers.
+  - **One-click Hook Setup** in Settings (non-destructive JSON merge) for **Claude Code** (`~/.claude/settings.json`) and **Gemini CLI / Antigravity** (`~/.gemini/settings.json`).
+  - **Generic CLI (`notchctl`):** Send manual states (`running`, `attention`, `done`, `error`, `clear`) or wrap any command (`notchctl wrap --label "Build" -- xcodebuild ...`).
+- **Merged Hover Status Pill:** Hover over the notch to reveal live latency and active AI agent status in a compact capsule without intercepting clicks.
 - **Fullscreen Auto-Hide:** Automatically hides during fullscreen videos (YouTube, movies, native fullscreen Spaces).
-- **Minimal Menu Bar & Settings (`⌘,`):** `LSUIElement` app (no Dock icon) with target switcher (`Cloudflare 1.1.1.1`, `Google 8.8.8.8`, `Custom`), interval selector (`1s / 1.5s / 2s / 5s`), rolling stats (`Min · Avg · Max · Loss`), and option to **hide the menu bar icon** (reopen NotchPing via Spotlight or Finder anytime to open Settings).
+- **Sidebar Settings (`⌘,`) & Live State Previews:** Native macOS sidebar layout (**Overview**, **Ping**, **AI Agents**, **Appearance**, **Updates**) with live per-state preview controls for every Ping and AI Agent animation.
 - **Zero-Root Native ICMP:** Uses Darwin `SOCK_DGRAM` `IPPROTO_ICMP` / `IPPROTO_ICMPV6` sockets directly (no root privileges, no `/sbin/ping` subprocesses).
 - **Auto-Updates:** Built-in [Sparkle 2](https://sparkle-project.org/) updater with Ed25519-signed `.dmg` releases.
 
@@ -30,6 +37,22 @@ Download the latest `NotchPing-<version>.dmg` from [GitHub Releases](https://git
 
 > [!NOTE]
 > Releases are currently ad-hoc signed (not notarized with an Apple Developer ID). On first launch, right-click **NotchPing.app** → **Open** (or allow it in **System Settings → Privacy & Security**).
+
+## AI Agent Setup
+
+Open **Settings (`⌘,`) → AI Agents**:
+
+- **Claude Code / Gemini CLI:** Click **Install Hooks** to safely merge lifecycle hooks into `~/.claude/settings.json` or `~/.gemini/settings.json` without touching your other settings or hooks.
+- **Generic CLI / Scripts (`notchctl`):**
+  ```bash
+  # Wrap any build, deploy, or Codex/CLI command
+  "$HOME/Library/Application Support/NotchPing/notchctl" wrap --label "Build" -- xcodebuild ...
+
+  # Or push explicit states
+  "$HOME/Library/Application Support/NotchPing/notchctl" running --agent codex --label "Refactoring"
+  "$HOME/Library/Application Support/NotchPing/notchctl" attention --agent codex --label "Needs approval"
+  "$HOME/Library/Application Support/NotchPing/notchctl" done --agent codex
+  ```
 
 ## Build from Source
 
@@ -49,11 +72,11 @@ Version metadata lives in `Config/Version.xcconfig` (`MARKETING_VERSION` and `CU
 
 ```bash
 # 1. Bump version and build number
-./scripts/bump-version.sh 1.0.1
+./scripts/bump-version.sh 1.2.0
 
 # 2. Update CHANGELOG.md and commit
 git add Config/Version.xcconfig CHANGELOG.md
-git commit -m "chore(release): bump version to v1.0.1"
+git commit -m "chore(release): bump version to v1.2.0"
 
 # 3. Tag & publish DMG + Sparkle appcast to GitHub Releases
 ./scripts/release.sh
@@ -61,9 +84,9 @@ git commit -m "chore(release): bump version to v1.0.1"
 
 ## Architecture
 
-- `NotchPing/Models/` — `PingTarget`, `PingSample`, `PingStatistics`, `NotchBeatWave`, `AppSettings`.
-- `NotchPing/Services/` — `ICMPPacketCodec`, `ICMPPingClient`, `PingMonitor`, `NotchHoverMonitor`, `FullscreenDetector`, `UpdateController`.
-- `NotchPing/UI/` — `NotchGeometry`, `NotchOutlineShape`, `NotchOverlayView`, `NotchOverlayPanel`, `NotchOverlayController`, `MenuBarMenuView`, `SettingsView`, `SettingsWindowController`, `CustomTargetPrompt`.
+- `NotchPing/Models/` — `PingTarget`, `PingSample`, `PingStatistics`, `AgentSignal`, `NotchSignal` (Priority Queue Compositor & `NotchPreviewState`), `NotchBeatWave`, `AppSettings`.
+- `NotchPing/Services/` — `ICMPPacketCodec`, `ICMPPingClient`, `PingMonitor`, `AgentSocketServer`, `AgentMonitor`, `AgentHookInstaller`, `NotchHoverMonitor`, `FullscreenDetector`, `SkyLightSpaceHost`, `UpdateController`.
+- `NotchPing/UI/` — `NotchGeometry`, `NotchOutlineShape`, `NotchOverlayView`, `NotchOverlayPanel`, `NotchOverlayController`, `MenuBarMenuView`, `SettingsView`, `AgentSettingsView`, `SettingsWindowController`, `CustomTargetPrompt`.
 - `NotchPingTests/` — Swift Testing unit tests.
 
 ## License

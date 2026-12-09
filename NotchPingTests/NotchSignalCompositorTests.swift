@@ -1,0 +1,182 @@
+import Foundation
+import Testing
+@testable import NotchPing
+
+@Suite("Notch Signal Compositor")
+struct NotchSignalCompositorTests {
+    private static func _makeSession(
+        id: String = "claude:s1",
+        agent: AgentKind = .claude,
+        state: AgentState,
+        project: String? = "ping",
+        updatedAt: Date = Date(timeIntervalSince1970: 1_000),
+        expiresAt: Date = Date(timeIntervalSince1970: 2_000),
+        transitionID: UInt64 = 1
+    ) -> AgentSession {
+        AgentSession(
+            id: id,
+            agent: agent,
+            state: state,
+            project: project,
+            label: nil,
+            pid: nil,
+            updatedAt: updatedAt,
+            expiresAt: expiresAt,
+            transitionID: transitionID
+        )
+    }
+
+    @Test("Enforces exact priority order: Ping Alert > AI Approval > AI Running > Ping Moderate > AI Done > Ping Good")
+    func enforcesPriorityHierarchy() {
+        let now = Date(timeIntervalSince1970: 1_001)
+        let recentPing = Date(timeIntervalSince1970: 1_000)
+
+        let attention = Self._makeSession(id: "claude:a", state: .attention)
+        let running = Self._makeSession(id: "gemini:r", agent: .gemini, state: .running)
+        let done = Self._makeSession(id: "claude:d", state: .done, transitionID: 7)
+
+        // 1. Ping Alert beats AI Attention
+        let alertWins = NotchSignalCompositor.resolve(
+            pingStatus: .timeout,
+            pingCategoryChangedAt: recentPing,
+            pingTransitionToken: 1,
+            agentSessions: [attention, running],
+            now: now
+        )
+        #expect(alertWins.priority == NotchSignalPriority.PING_ALERT)
+        #expect(alertWins.color == .red)
+        #expect(alertWins.primaryPill.text == "RTO")
+        #expect(alertWins.secondaryPillText == "Claude · ping · Approval (+1)")
+
+        // 2. AI Attention beats AI Running and Ping Moderate (uses 2-wave burst)
+        let attentionWins = NotchSignalCompositor.resolve(
+            pingStatus: .moderate(latencyMs: 88),
+            pingCategoryChangedAt: recentPing,
+            pingTransitionToken: 2,
+            agentSessions: [running, attention],
+            now: now
+        )
+        #expect(attentionWins.priority == NotchSignalPriority.AGENT_ATTENTION)
+        #expect(attentionWins.color == .amber)
+        #expect(attentionWins.behavior.pulseCount == 2)
+        #expect(attentionWins.primaryPill.text == "Claude · ping · Approval (+1)")
+        #expect(attentionWins.secondaryPillText == "88 ms")
+
+        // 3. AI Running beats Ping Moderate (Yellow) (uses single calm beat)
+        let runningWins = NotchSignalCompositor.resolve(
+            pingStatus: .moderate(latencyMs: 74),
+            pingCategoryChangedAt: recentPing,
+            pingTransitionToken: 3,
+            agentSessions: [running],
+            now: now
+        )
+        #expect(runningWins.priority == NotchSignalPriority.AGENT_RUNNING)
+        #expect(runningWins.color == .cyan)
+        #expect(runningWins.behavior.pulseCount == 1)
+        #expect(runningWins.primaryPill.text == "Gemini · ping")
+        #expect(runningWins.secondaryPillText == "74 ms")
+
+        // 4. Ping Moderate (Yellow) beats AI Done (Green sweep)
+        let moderateWins = NotchSignalCompositor.resolve(
+            pingStatus: .moderate(latencyMs: 92),
+            pingCategoryChangedAt: recentPing,
+            pingTransitionToken: 4,
+            agentSessions: [done],
+            now: now
+        )
+        #expect(moderateWins.priority == NotchSignalPriority.PING_MODERATE)
+        #expect(moderateWins.color == .yellow)
+        #expect(moderateWins.primaryPill.text == "92 ms")
+
+        // 5. AI Done beats Ping Good (uses 2-wave burst then fade)
+        let doneWins = NotchSignalCompositor.resolve(
+            pingStatus: .good(latencyMs: 22),
+            pingCategoryChangedAt: Date(timeIntervalSince1970: 500),
+            pingTransitionToken: 5,
+            agentSessions: [done],
+            now: now
+        )
+        #expect(doneWins.priority == NotchSignalPriority.AGENT_DONE)
+        #expect(doneWins.color == .green)
+        #expect(doneWins.behavior.pulseCount == 2)
+        #expect(doneWins.identity.transitionToken == 7)
+        #expect(doneWins.primaryPill.text == "Claude · ping · Done")
+        #expect(doneWins.secondaryPillText == "22 ms")
+    }
+
+    @Test("Does not re-trigger Ping green sweep once healthy Ping has already faded out")
+    func avoidsDoubleGreenSweepAfterAgentExpires() {
+        let now = Date(timeIntervalSince1970: 1_020)
+
+        // Fresh Ping recovery (< 5.5s) emits sweepThenFade
+        let freshGood = NotchSignalCompositor.resolve(
+            pingStatus: .good(latencyMs: 20),
+            pingCategoryChangedAt: Date(timeIntervalSince1970: 1_019),
+            pingTransitionToken: 3,
+            agentSessions: [],
+            now: now
+        )
+        #expect(freshGood.color == .green)
+        if case .sweepThenFade = freshGood.behavior {
+            // Expected
+        } else {
+            Issue.record("Expected fresh Ping good status to emit sweepThenFade")
+        }
+
+        // Long-healthy Ping (> 5.5s) resolves to silentHoverable after an AI session expires
+        let expiredDone = Self._makeSession(
+            state: .done,
+            expiresAt: Date(timeIntervalSince1970: 1_015)
+        )
+        let staleGood = NotchSignalCompositor.resolve(
+            pingStatus: .good(latencyMs: 20),
+            pingCategoryChangedAt: Date(timeIntervalSince1970: 900),
+            pingTransitionToken: 3,
+            agentSessions: [expiredDone],
+            now: now
+        )
+        #expect(staleGood.behavior == .silentHoverable)
+        #expect(staleGood.showsStrokeOnHover)
+        #expect(staleGood.primaryPill.text == "20 ms")
+        #expect(staleGood.secondaryPillText == nil)
+    }
+
+    @Test("Renders AI Agent cleanly even when Ping is paused")
+    func rendersAgentWhenPingIsPaused() {
+        let now = Date(timeIntervalSince1970: 1_001)
+        let running = Self._makeSession(state: .running)
+
+        let resolved = NotchSignalCompositor.resolve(
+            pingStatus: .paused,
+            pingCategoryChangedAt: now,
+            pingTransitionToken: 1,
+            agentSessions: [running],
+            now: now
+        )
+        #expect(resolved.priority == NotchSignalPriority.AGENT_RUNNING)
+        #expect(resolved.color == .cyan)
+        #expect(resolved.showsStrokeOnHover)
+        #expect(resolved.primaryPill.text == "Claude · ping")
+        #expect(resolved.secondaryPillText == nil)
+    }
+
+    @Test("Overrides live signals cleanly when any Settings preview state is active")
+    func previewStateOverridesLiveSignals() {
+        let now = Date(timeIntervalSince1970: 1_001)
+
+        for state in NotchPreviewState.allCases {
+            let resolved = NotchSignalCompositor.resolve(
+                pingStatus: .good(latencyMs: 20),
+                pingCategoryChangedAt: Date(timeIntervalSince1970: 500),
+                pingTransitionToken: 1,
+                agentSessions: [],
+                previewState: state,
+                previewToken: 42,
+                now: now
+            )
+            #expect(resolved.color == state.color)
+            #expect(resolved.identity.transitionToken == 42)
+            #expect(resolved.showsStrokeOnHover)
+        }
+    }
+}

@@ -110,4 +110,37 @@ struct NotchBeatWaveTests {
         #expect(NotchBeatWave.remainingActiveWaveDuration(elapsed: 0.2, renderedCategory: .connecting) == 0.0)
         #expect(NotchBeatWave.remainingActiveWaveDuration(elapsed: 0.2, renderedCategory: .paused) == 0.0)
     }
+
+    @Test("Emits 2 tightly spaced waves simultaneously in a double-wave burst")
+    func doubleWaveBurstSpacingAndLifecycle() {
+        let totalDuration = NotchBeatWave.burstActiveDuration(pulseCount: 2)
+        #expect(totalDuration > NotchBeatWave.TRANSITION_DURATION_SECONDS)
+
+        // At t = 0.35s, both waves are simultaneously traveling outward in strict order
+        let midBurst = NotchBeatWave.burstWaveCenters(burstElapsed: 0.35, pulseCount: 2)
+        #expect(midBurst.count == 2)
+        #expect(midBurst[0] > midBurst[1])
+
+        // Skipping wave 0 yields trailing wave 1
+        let trailingOnly = NotchBeatWave.burstWaveCenters(
+            burstElapsed: 0.35,
+            pulseCount: 2,
+            startingWaveIndex: 1
+        )
+        #expect(trailingOnly.count == 1)
+
+        // After total burst duration, all waves have cleared the path
+        #expect(NotchBeatWave.burstWaveCenters(burstElapsed: totalDuration + 0.05, pulseCount: 2).isEmpty)
+
+        // Remaining active wave duration waits for both waves during entry burst, then 0 during rest
+        let burstBehavior = NotchSignalBehavior.pulse(periodSeconds: 1.75, isUrgent: true, pulseCount: 2)
+        let duringEntry = NotchBeatWave.remainingActiveWaveDuration(elapsed: 0.35, behavior: burstBehavior)
+        #expect(abs(duringEntry - (totalDuration - 0.35)) < 1e-9)
+
+        let duringRest = NotchBeatWave.remainingActiveWaveDuration(
+            elapsed: totalDuration + 0.30,
+            behavior: burstBehavior
+        )
+        #expect(duringRest == 0.0)
+    }
 }

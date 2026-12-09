@@ -13,12 +13,19 @@ final class AppSettings {
     private static let SHOW_MENU_BAR_ICON_KEY = "notchping.showMenuBarIcon"
     private static let STROKE_WIDTH_KEY = "notchping.strokeWidth"
     private static let GLOW_INTENSITY_KEY = "notchping.glowIntensity"
+    private static let AI_AGENTS_ENABLED_KEY = "notchping.aiAgentsEnabled"
 
     private let _defaults: UserDefaults
 
     var showMenuBarIcon: Bool {
         didSet {
             _defaults.set(showMenuBarIcon, forKey: Self.SHOW_MENU_BAR_ICON_KEY)
+        }
+    }
+
+    var aiAgentsEnabled: Bool {
+        didSet {
+            _defaults.set(aiAgentsEnabled, forKey: Self.AI_AGENTS_ENABLED_KEY)
         }
     }
 
@@ -47,6 +54,11 @@ final class AppSettings {
     /// Transient flag toggled while adjusting appearance sliders so the notch stroke stays visible for live preview.
     var isPreviewingAppearance: Bool = false
 
+    /// Transient state preview triggered from Settings so the user can inspect any notch animation live.
+    private(set) var previewState: NotchPreviewState?
+    private(set) var previewToken: UInt64 = 0
+    private var _previewAutoClearTask: Task<Void, Never>?
+
     var isDefaultAppearance: Bool {
         abs(strokeWidth - Self.DEFAULT_STROKE_WIDTH) < 0.001
             && abs(glowIntensity - Self.DEFAULT_GLOW_INTENSITY) < 0.001
@@ -58,6 +70,12 @@ final class AppSettings {
             self.showMenuBarIcon = true
         } else {
             self.showMenuBarIcon = defaults.bool(forKey: Self.SHOW_MENU_BAR_ICON_KEY)
+        }
+
+        if defaults.object(forKey: Self.AI_AGENTS_ENABLED_KEY) == nil {
+            self.aiAgentsEnabled = true
+        } else {
+            self.aiAgentsEnabled = defaults.bool(forKey: Self.AI_AGENTS_ENABLED_KEY)
         }
 
         if defaults.object(forKey: Self.STROKE_WIDTH_KEY) == nil {
@@ -82,6 +100,42 @@ final class AppSettings {
     func resetAppearance() {
         strokeWidth = Self.DEFAULT_STROKE_WIDTH
         glowIntensity = Self.DEFAULT_GLOW_INTENSITY
+    }
+
+    /// Starts (or replays) a live notch preview for any Ping or AI Agent state.
+    func startPreview(_ state: NotchPreviewState) {
+        _previewAutoClearTask?.cancel()
+        _previewAutoClearTask = nil
+        previewToken &+= 1
+        previewState = state
+
+        if let autoClear = state.autoClearSeconds {
+            let expectedToken = previewToken
+            _previewAutoClearTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(autoClear))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled, self.previewToken == expectedToken else { return }
+                self.previewState = nil
+            }
+        }
+    }
+
+    /// Toggles a preview state: stops if currently active (for continuous pulses) or replays (for one-shot sweeps).
+    func togglePreview(_ state: NotchPreviewState) {
+        if previewState == state && !state.isOneShot {
+            clearPreview()
+        } else {
+            startPreview(state)
+        }
+    }
+
+    func clearPreview() {
+        _previewAutoClearTask?.cancel()
+        _previewAutoClearTask = nil
+        previewState = nil
     }
 
     private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {

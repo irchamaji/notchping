@@ -1,37 +1,48 @@
 import SwiftUI
 
-/// Minimal 0.5pt Retina winged notch hairline:
-/// - Category color changes sweep symmetrically outward from center bottom like a beat wave.
-/// - Green sweeps in, holds briefly, then fades away cleanly.
-/// - Yellow and red/RTO stay visible with an ongoing center-outward beat pulse.
-/// - Hovering the notch reveals the latency pill and softly previews the hairline.
+/// Minimal 0.5pt Retina winged notch hairline driven by the unified priority queue compositor:
+/// - Priority: Ping Alert (Red) > AI Needs Approval/Error (Amber/Red) > AI Running (Cyan) > Ping Moderate (Yellow) > Done/Good Sweep (Green).
+/// - Color transitions sweep symmetrically outward from center bottom like a beat wave.
+/// - Green sweeps in, holds briefly, then fades away cleanly so the notch stays invisible when idle.
+/// - Hovering the notch reveals live status pill(s) and softly previews the hairline.
 struct NotchOverlayView: View {
-    private static let GREEN_HOLD_DURATION: Duration = .seconds(1.5)
-    private static let GREEN_FADE_OUT_SECONDS = 3.5
-
     let monitor: PingMonitor
+    let agentMonitor: AgentMonitor
     let settings: AppSettings
     let hoverMonitor: NotchHoverMonitor
     let geometry: NotchGeometry
 
     @Environment(\.accessibilityReduceMotion) private var _reduceMotion
 
-    @State private var _categoryOpacity: Double = 0.0
+    @State private var _signalOpacity: Double = 0.0
     @State private var _hoverStrokeOpacity: Double = 0.0
     @State private var _previewStrokeOpacity: Double = 0.0
-    @State private var _renderedCategory: PingCategory = .connecting
-    @State private var _outgoingCategory: PingCategory?
+    @State private var _renderedIdentity: NotchVisualIdentity = NotchVisualIdentity(
+        sourceKey: "ping.connecting",
+        color: .neutral,
+        behavior: .dimStatic(opacity: 0.45),
+        transitionToken: 0
+    )
+    @State private var _outgoingColor: NotchSignalColor?
+    @State private var _outgoingPulsing = false
     @State private var _outgoingOpacity: Double = 0.0
     @State private var _transitionStartDate: Date = .distantPast
     @State private var _isTransitioning = false
     @State private var _suppressBeatsAfterDate: Date?
 
-    private var _category: PingCategory {
-        monitor.status.category
+    private var _resolvedSignal: NotchResolvedSignal {
+        NotchSignalCompositor.resolve(
+            pingStatus: monitor.status,
+            pingCategoryChangedAt: monitor.categoryChangedAt,
+            pingTransitionToken: monitor.categoryTransitionToken,
+            agentSessions: settings.aiAgentsEnabled ? agentMonitor.activeSessions : [],
+            previewState: settings.previewState,
+            previewToken: settings.previewToken
+        )
     }
 
     private var _shouldBeat: Bool {
-        _renderedCategory.shouldPulse && !_reduceMotion
+        _renderedIdentity.behavior.shouldPulse && !_reduceMotion
     }
 
     private var _strokeStyle: NotchStrokeStyle {
@@ -86,40 +97,49 @@ struct NotchOverlayView: View {
     }
 
     var body: some View {
+        let resolvedSignal = _resolvedSignal
         let strokeStyle = _strokeStyle
         let shape = _notchShape(for: strokeStyle)
-        let activeCategory = _renderedCategory
+        let activeBehavior = _renderedIdentity.behavior
         let isPreviewing = _previewStrokeOpacity > 0.01
-        let incomingColor = (isPreviewing && activeCategory == .paused)
-            ? _color(for: .good)
-            : _color(for: activeCategory)
-        let outgoingColor = _outgoingCategory.map(_color(for:))
+        let incomingColor: Color = (isPreviewing && activeBehavior == .hidden)
+            ? NotchSignalColor.green.swiftUIColor
+            : _renderedIdentity.color.swiftUIColor
+        let outgoingColor = _outgoingColor?.swiftUIColor
         let outgoingOpacity = _outgoingOpacity
+        let outgoingPulsing = _outgoingPulsing
         let shouldBeat = _shouldBeat
         let isAnimating = shouldBeat || _isTransitioning
-        let period = activeCategory.pulsePeriodSeconds
+        let period = activeBehavior.pulsePeriodSeconds
+        let isUrgent = activeBehavior.isUrgentPulse
+        let pulseCount = activeBehavior.pulseCount
+        let entryBurstDuration = pulseCount > 1
+            ? max(NotchBeatWave.TRANSITION_DURATION_SECONDS, NotchBeatWave.burstActiveDuration(pulseCount: pulseCount))
+            : NotchBeatWave.TRANSITION_DURATION_SECONDS
         let transitionStart = _transitionStartDate
         let suppressBeatsAfterDate = _suppressBeatsAfterDate
         let reduceMotion = _reduceMotion
-        let currentOpacity = max(_categoryOpacity, _hoverStrokeOpacity, _previewStrokeOpacity)
+        let currentOpacity = max(_signalOpacity, _hoverStrokeOpacity, _previewStrokeOpacity)
 
         ZStack(alignment: .top) {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimating)) { context in
                 let elapsed = context.date.timeIntervalSince(transitionStart)
                 let rawProgress = reduceMotion ? 1.0 : (elapsed / NotchBeatWave.TRANSITION_DURATION_SECONDS)
-                let inTransition = !reduceMotion && rawProgress >= 0.0 && rawProgress < 1.0
-                let sweepFront = inTransition
+                let inColorSweep = !reduceMotion && rawProgress >= 0.0 && rawProgress < 1.0
+                let inEntryBurst = !reduceMotion && elapsed >= 0.0 && elapsed < entryBurstDuration
+                let sweepFront = inColorSweep
                     ? NotchBeatWave.transitionFront(forProgress: rawProgress)
                     : 1.0
                 let sweep = NotchColorSweep(front: sweepFront)
+                let waveLayers = pulseCount > 1 ? NotchBeatWave.BURST_LAYERS : NotchBeatWave.LAYERS
 
                 Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
                     let fullPath = shape.path(in: CGRect(origin: .zero, size: size))
 
                     // 1. Outgoing color on outer regions not yet reached by the incoming wave
-                    if inTransition, let outgoingColor, outgoingOpacity > 0.01 {
-                        let outBaseCore = (_isPulsingCategory(_outgoingCategory) ? 0.34 : 0.85) * outgoingOpacity
-                        let outBaseGlow = (_isPulsingCategory(_outgoingCategory) ? 0.10 : 0.20) * outgoingOpacity
+                    if inColorSweep, let outgoingColor, outgoingOpacity > 0.01 {
+                        let outBaseCore = (outgoingPulsing ? 0.34 : 0.85) * outgoingOpacity
+                        let outBaseGlow = (outgoingPulsing ? 0.10 : 0.20) * outgoingOpacity
                         for range in sweep.outerRanges {
                             let arc = fullPath.trimmedPath(from: range.lowerBound, to: range.upperBound)
                             _strokeArc(
@@ -135,9 +155,9 @@ struct NotchOverlayView: View {
 
                     // 2. Incoming color on the inner region swept outward from center
                     if let innerRange = sweep.innerRange {
-                        let isAlert = activeCategory == .alert
-                        let inBaseCore = shouldBeat ? (isAlert ? 0.32 : 0.36) : 0.85
-                        let inBaseGlow = shouldBeat ? 0.10 : 0.20
+                        let useDimBase = shouldBeat || pulseCount > 1
+                        let inBaseCore = useDimBase ? (isUrgent ? 0.32 : 0.38) : 0.85
+                        let inBaseGlow = useDimBase ? 0.10 : 0.20
                         let arc = fullPath.trimmedPath(from: innerRange.lowerBound, to: innerRange.upperBound)
                         _strokeArc(
                             arc,
@@ -149,28 +169,78 @@ struct NotchOverlayView: View {
                         )
                     }
 
-                    // 3. Leading beat highlight during color transition sweep
-                    if inTransition {
-                        let fadeNearTip = 1.0 - max(0.0, (sweepFront - 0.78) / 0.22)
-                        _strokeBeatWave(
-                            fullPath: fullPath,
-                            in: &graphics,
-                            color: incomingColor,
-                            style: strokeStyle,
-                            waveCenter: sweepFront,
-                            coreGain: 0.95 * fadeNearTip,
-                            glowGain: 1.15 * fadeNearTip,
-                            glowBlur: 2.0
-                        )
+                    // 3. Entry color-sweep highlight or rapid multi-pulse entry burst
+                    if inEntryBurst {
+                        if pulseCount > 1 {
+                            let burstCenters = NotchBeatWave.burstWaveCenters(
+                                burstElapsed: elapsed,
+                                pulseCount: pulseCount
+                            )
+                            for waveCenter in burstCenters {
+                                _strokeBeatWave(
+                                    fullPath: fullPath,
+                                    in: &graphics,
+                                    color: incomingColor,
+                                    style: strokeStyle,
+                                    layers: waveLayers,
+                                    waveCenter: waveCenter,
+                                    coreGain: 1.0,
+                                    glowGain: 1.25,
+                                    glowBlur: 2.1
+                                )
+                            }
+                        } else if inColorSweep {
+                            let fadeNearTip = 1.0 - max(0.0, (sweepFront - 0.78) / 0.22)
+                            _strokeBeatWave(
+                                fullPath: fullPath,
+                                in: &graphics,
+                                color: incomingColor,
+                                style: strokeStyle,
+                                layers: waveLayers,
+                                waveCenter: sweepFront,
+                                coreGain: 0.98 * fadeNearTip,
+                                glowGain: 1.20 * fadeNearTip,
+                                glowBlur: 2.0
+                            )
+                        }
                         return
                     }
 
-                    // 4. Ongoing symmetrical center-outward beat for yellow & red/RTO
+                    // 4. Ongoing symmetrical center-outward beat (single or multi-wave burst) for pulsing signals
                     guard shouldBeat else { return }
                     if let cutoff = suppressBeatsAfterDate, context.date >= cutoff {
                         return
                     }
-                    let isAlert = activeCategory == .alert
+
+                    if pulseCount > 1 {
+                        let activeDuration = NotchBeatWave.burstActiveDuration(pulseCount: pulseCount)
+                        let effectivePeriod = max(period, activeDuration + 0.35)
+                        let restDuration = effectivePeriod - activeDuration
+                        let postEntryElapsed = max(0.0, elapsed - entryBurstDuration)
+                        let cycleOffset = postEntryElapsed.truncatingRemainder(dividingBy: effectivePeriod)
+                        guard cycleOffset >= restDuration else { return }
+
+                        let burstElapsed = cycleOffset - restDuration
+                        let centers = NotchBeatWave.burstWaveCenters(
+                            burstElapsed: burstElapsed,
+                            pulseCount: pulseCount
+                        )
+                        for waveCenter in centers {
+                            _strokeBeatWave(
+                                fullPath: fullPath,
+                                in: &graphics,
+                                color: incomingColor,
+                                style: strokeStyle,
+                                layers: waveLayers,
+                                waveCenter: waveCenter,
+                                coreGain: isUrgent ? 1.0 : 0.88,
+                                glowGain: isUrgent ? 1.28 : 1.0,
+                                glowBlur: isUrgent ? 2.2 : 1.9
+                            )
+                        }
+                        return
+                    }
+
                     let beatElapsed = max(0.0, elapsed - NotchBeatWave.TRANSITION_DURATION_SECONDS)
                     // Start steady beat after a brief calm rest so transition hands off seamlessly
                     let phaseOffset = period * NotchBeatWave.ACTIVE_FRACTION
@@ -185,18 +255,19 @@ struct NotchOverlayView: View {
                         in: &graphics,
                         color: incomingColor,
                         style: strokeStyle,
+                        layers: waveLayers,
                         waveCenter: waveCenter,
-                        coreGain: isAlert ? 1.0 : 0.85,
-                        glowGain: isAlert ? 1.25 : 0.95,
-                        glowBlur: isAlert ? 2.2 : 1.8
+                        coreGain: isUrgent ? 1.0 : 0.85,
+                        glowGain: isUrgent ? 1.25 : 0.95,
+                        glowBlur: isUrgent ? 2.2 : 1.8
                     )
                 }
                 .mask(_wingTaperMask(for: strokeStyle))
                 .opacity(currentOpacity)
             }
 
-            // Hover latency pill tucked cleanly beneath the notch
-            _hoverPill
+            // Hover status pill tucked cleanly beneath the notch
+            _hoverPill(for: resolvedSignal)
                 .padding(.top, geometry.notchRect.height + 7)
                 .opacity(hoverMonitor.isHovering ? 1 : 0)
                 .offset(y: hoverMonitor.isHovering ? 0 : -6)
@@ -208,11 +279,11 @@ struct NotchOverlayView: View {
         }
         .frame(width: geometry.panelFrame.width, height: geometry.panelFrame.height, alignment: .top)
         .allowsHitTesting(false)
-        .task(id: _category) {
-            await _handleCategoryTransition(_category)
+        .task(id: resolvedSignal.identity) {
+            await _handleSignalTransition(resolvedSignal.identity)
         }
         .onChange(of: hoverMonitor.isHovering) { _, isHovering in
-            let target = (isHovering && _category != .paused) ? 0.75 : 0.0
+            let target = (isHovering && _resolvedSignal.showsStrokeOnHover) ? 0.75 : 0.0
             withAnimation(_reduceMotion ? .none : .easeOut(duration: 0.2)) {
                 _hoverStrokeOpacity = target
             }
@@ -224,31 +295,53 @@ struct NotchOverlayView: View {
         }
     }
 
-    private func _handleCategoryTransition(_ newCategory: PingCategory) async {
-        if newCategory == .paused {
+    private func _handleSignalTransition(_ newIdentity: NotchVisualIdentity) async {
+        // Handle hidden and silent-hoverable states cleanly without re-triggering a color sweep.
+        switch newIdentity.behavior {
+        case .hidden, .silentHoverable:
             _suppressBeatsAfterDate = nil
-            _renderedCategory = .paused
-            _outgoingCategory = nil
+            let shouldFade = _signalOpacity > 0.01
+            _outgoingColor = nil
+            _outgoingPulsing = false
             _outgoingOpacity = 0.0
             _isTransitioning = false
-            withAnimation(_reduceMotion ? .none : .easeOut(duration: 0.3)) {
-                _categoryOpacity = 0.0
+            if shouldFade {
+                withAnimation(_reduceMotion ? .none : .easeOut(duration: 0.3)) {
+                    _signalOpacity = 0.0
+                }
+            } else {
+                _setSignalOpacityImmediately(0.0)
             }
+            _renderedIdentity = newIdentity
             return
+
+        case .dimStatic(let opacity):
+            _suppressBeatsAfterDate = nil
+            _renderedIdentity = newIdentity
+            _outgoingColor = nil
+            _outgoingPulsing = false
+            _outgoingOpacity = 0.0
+            _isTransitioning = false
+            _setSignalOpacityImmediately(opacity)
+            return
+
+        case .sweepThenFade, .pulse:
+            break
         }
 
-        // If the target reverted back to the already-rendered category before a queued handoff,
-        // keep the current wave running uninterrupted and finish any remaining sweep lifecycle.
-        if newCategory == _renderedCategory {
-            _suppressBeatsAfterDate = nil
-            if newCategory == .connecting {
-                _setCategoryOpacityImmediately(0.45)
-                _isTransitioning = false
-                return
-            }
+        let entryBurstDuration = newIdentity.behavior.pulseCount > 1
+            ? max(
+                NotchBeatWave.TRANSITION_DURATION_SECONDS,
+                NotchBeatWave.burstActiveDuration(pulseCount: newIdentity.behavior.pulseCount)
+            )
+            : NotchBeatWave.TRANSITION_DURATION_SECONDS
 
+        // If the identity matches the already-rendered signal, finish any remaining sweep/burst lifecycle.
+        if newIdentity == _renderedIdentity {
+            _suppressBeatsAfterDate = nil
             let remainingSweep = NotchBeatWave.remainingTransitionDuration(
                 elapsed: Date.now.timeIntervalSince(_transitionStartDate),
+                transitionDuration: entryBurstDuration,
                 reduceMotion: _reduceMotion
             )
             if remainingSweep > 0 {
@@ -260,11 +353,13 @@ struct NotchOverlayView: View {
                 guard !Task.isCancelled else { return }
             }
             _isTransitioning = false
-            _outgoingCategory = nil
+            _outgoingColor = nil
+            _outgoingPulsing = false
             _outgoingOpacity = 0.0
 
-            if newCategory == .good, _categoryOpacity > 0.01 {
-                await _holdAndFadeOutGreen()
+            if case .sweepThenFade(let holdSeconds, let fadeOutSeconds, _) = newIdentity.behavior,
+               _signalOpacity > 0.01 {
+                await _holdAndFadeOut(holdSeconds: holdSeconds, fadeOutSeconds: fadeOutSeconds)
             }
             return
         }
@@ -274,7 +369,7 @@ struct NotchOverlayView: View {
         let now = Date.now
         let remainingWave = NotchBeatWave.remainingActiveWaveDuration(
             elapsed: now.timeIntervalSince(_transitionStartDate),
-            renderedCategory: _renderedCategory,
+            behavior: _renderedIdentity.behavior,
             reduceMotion: _reduceMotion
         )
         if remainingWave > 0 {
@@ -288,80 +383,62 @@ struct NotchOverlayView: View {
         }
         _suppressBeatsAfterDate = nil
 
-        let previousCategory = _renderedCategory
-        let previousVisibleOpacity = max(_categoryOpacity, _hoverStrokeOpacity)
-        _renderedCategory = newCategory
+        let previousIdentity = _renderedIdentity
+        let previousVisibleOpacity = max(_signalOpacity, _hoverStrokeOpacity)
+        _renderedIdentity = newIdentity
 
-        // Launch a center-outward color sweep for every meaningful category transition
-        if !_reduceMotion, newCategory != .connecting {
-            _outgoingCategory = (previousCategory != newCategory && previousVisibleOpacity > 0.02)
-                ? previousCategory
-                : nil
-            _outgoingOpacity = _outgoingCategory != nil ? previousVisibleOpacity : 0.0
+        // Launch a center-outward color sweep (and multi-wave entry burst if configured)
+        if !_reduceMotion {
+            let hasVisibleOutgoing = previousIdentity.color != newIdentity.color && previousVisibleOpacity > 0.02
+            _outgoingColor = hasVisibleOutgoing ? previousIdentity.color : nil
+            _outgoingPulsing = previousIdentity.behavior.shouldPulse
+            _outgoingOpacity = hasVisibleOutgoing ? previousVisibleOpacity : 0.0
             _transitionStartDate = .now
             _isTransitioning = true
         } else {
-            _outgoingCategory = nil
+            _outgoingColor = nil
+            _outgoingPulsing = false
             _outgoingOpacity = 0.0
             _isTransitioning = false
         }
 
-        switch newCategory {
-        case .good:
-            _setCategoryOpacityImmediately(1.0)
-            if _isTransitioning {
-                do {
-                    try await Task.sleep(for: .seconds(NotchBeatWave.TRANSITION_DURATION_SECONDS))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                _isTransitioning = false
-                _outgoingCategory = nil
-                _outgoingOpacity = 0.0
-            }
-            await _holdAndFadeOutGreen()
+        _setSignalOpacityImmediately(1.0)
 
-        case .moderate, .alert:
-            _setCategoryOpacityImmediately(1.0)
-            if _isTransitioning {
-                do {
-                    try await Task.sleep(for: .seconds(NotchBeatWave.TRANSITION_DURATION_SECONDS))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                _isTransitioning = false
-                _outgoingCategory = nil
-                _outgoingOpacity = 0.0
+        if _isTransitioning {
+            do {
+                try await Task.sleep(for: .seconds(entryBurstDuration))
+            } catch {
+                return
             }
-
-        case .connecting:
-            _setCategoryOpacityImmediately(0.45)
+            guard !Task.isCancelled else { return }
             _isTransitioning = false
+            _outgoingColor = nil
+            _outgoingPulsing = false
+            _outgoingOpacity = 0.0
+        }
 
-        case .paused:
-            break
+        if case .sweepThenFade(let holdSeconds, let fadeOutSeconds, _) = newIdentity.behavior {
+            await _holdAndFadeOut(holdSeconds: holdSeconds, fadeOutSeconds: fadeOutSeconds)
         }
     }
 
-    private func _holdAndFadeOutGreen() async {
+    private func _holdAndFadeOut(holdSeconds: Double, fadeOutSeconds: Double) async {
         do {
-            try await Task.sleep(for: Self.GREEN_HOLD_DURATION)
+            try await Task.sleep(for: .seconds(holdSeconds))
         } catch {
             return
         }
         guard !Task.isCancelled else { return }
-        withAnimation(_reduceMotion ? .none : .easeOut(duration: Self.GREEN_FADE_OUT_SECONDS)) {
-            _categoryOpacity = 0.0
+        withAnimation(_reduceMotion ? .none : .easeOut(duration: fadeOutSeconds)) {
+            _signalOpacity = 0.0
         }
     }
 
-    private func _setCategoryOpacityImmediately(_ value: Double) {
+    private func _setSignalOpacityImmediately(_ value: Double) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            _categoryOpacity = value
+            _signalOpacity = value
         }
     }
 
@@ -404,6 +481,7 @@ struct NotchOverlayView: View {
         in graphics: inout GraphicsContext,
         color: Color,
         style: NotchStrokeStyle,
+        layers: [NotchBeatWave.Layer],
         waveCenter: Double,
         coreGain: Double,
         glowGain: Double,
@@ -414,7 +492,7 @@ struct NotchOverlayView: View {
             if effectiveGlowGain > 0.001 {
                 graphics.drawLayer { beatGlowLayer in
                     beatGlowLayer.addFilter(.blur(radius: style.beatGlowBlur(baseBlur: glowBlur)))
-                    for layer in NotchBeatWave.LAYERS {
+                    for layer in layers {
                         let ranges = NotchBeatWave.pathRanges(waveCenter: waveCenter, halfSpan: layer.halfSpan)
                         let opacity = min(1.0, layer.glowOpacity * effectiveGlowGain)
                         for range in ranges {
@@ -434,7 +512,7 @@ struct NotchOverlayView: View {
             }
         }
 
-        for layer in NotchBeatWave.LAYERS {
+        for layer in layers {
             let ranges = NotchBeatWave.pathRanges(waveCenter: waveCenter, halfSpan: layer.halfSpan)
             for range in ranges {
                 let arc = fullPath.trimmedPath(from: range.lowerBound, to: range.upperBound)
@@ -447,18 +525,32 @@ struct NotchOverlayView: View {
         }
     }
 
-    private var _hoverPill: some View {
-        let pillColor = _color(for: _category)
+    private func _hoverPill(for signal: NotchResolvedSignal) -> some View {
+        let primary = signal.primaryPill
+        let pillColor = primary.color.swiftUIColor
         return HStack(spacing: 5) {
             Circle()
                 .fill(pillColor)
                 .frame(width: 6, height: 6)
                 .shadow(color: pillColor.opacity(0.75), radius: 3)
 
-            Text(monitor.status.pillText)
+            Text(primary.text)
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white)
+                .lineLimit(1)
+
+            if let secondary = signal.secondaryPillText {
+                Text("·")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.4))
+
+                Text(secondary)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
+            }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 3.5)
@@ -471,22 +563,6 @@ struct NotchOverlayView: View {
                 }
                 .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
         }
-    }
-
-    private func _color(for category: PingCategory) -> Color {
-        switch category {
-        case .good:
-            Color(red: 0.19, green: 0.86, blue: 0.43)
-        case .moderate:
-            Color(red: 1.0, green: 0.77, blue: 0.14)
-        case .alert:
-            Color(red: 1.0, green: 0.27, blue: 0.25)
-        case .connecting, .paused:
-            Color.white.opacity(0.42)
-        }
-    }
-
-    private func _isPulsingCategory(_ category: PingCategory?) -> Bool {
-        category?.shouldPulse == true
+        .padding(.horizontal, 14)
     }
 }
