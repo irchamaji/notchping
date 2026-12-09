@@ -4,10 +4,12 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
 ### Added
 - Unified **Priority Queue Compositor** (`NotchSignalCompositor`) coordinating Ping and AI Agent signals on the notch outline (`Ping Alert > AI Approval/Error > AI Running > Ping Moderate > AI Done > Ping Healthy`).
 - **AI Agent module** backed by a local `0600` Unix domain socket (`~/Library/Application Support/NotchPing/agent.sock`) with auto-TTL, PID exit watchers, and merged hover status pills.
-- One-click non-destructive hook installer in Settings for **Claude Code** (`~/.claude/settings.json`) and **Gemini CLI / Antigravity** (`~/.gemini/settings.json`), plus a generic `notchctl` CLI helper (`running`, `attention`, `done`, `error`, `clear`, `wrap`).
+- One-click non-destructive hook installer in Settings for **Claude Code** (`~/.claude/settings.json`), **Gemini CLI** (`~/.gemini/settings.json`), **Antigravity** (`~/.gemini/config/hooks.json`), and **Codex** (`~/.codex/hooks.json`), plus a generic `notchctl` CLI helper (`running`, `attention`, `done`, `error`, `clear`, `wrap`).
 - Rapid **2x wave burst** animations for AI Needs Approval, AI Error, and AI Done states.
 - Redesigned native macOS **sidebar Settings window** (`Overview`, `Ping`, `AI Agents`, `Appearance`, `Updates`) with live per-state preview controls across all Ping and AI Agent states.
 
