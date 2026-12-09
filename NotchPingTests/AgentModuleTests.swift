@@ -106,6 +106,38 @@ struct AgentModuleTests {
         #expect(events.first?.project == "myrepo")
     }
 
+    @Test("Accepts delayed and split writes without EAGAIN broken-pipe drops")
+    func unixSocketDelayedSplitWrites() async throws {
+        let socketPath = "/tmp/np-split-\(UUID().uuidString.prefix(8)).sock"
+        defer { unlink(socketPath) }
+
+        let received = _LockedBox<[AgentEventPayload]>([])
+        let server = AgentSocketServer(socketPath: socketPath) { event in
+            received.withLock { $0.append(event) }
+        }
+        #expect(server.start())
+        defer { server.stop() }
+
+        let body = #"{"session_id":"split-1","cwd":"/Users/dev/ping","hook_event_name":"PreToolUse"}"#
+        let header = "POST /hook?agent=claude&state=running HTTP/1.1\r\nHost: localhost\r\nContent-Length: \(body.utf8.count)\r\n\r\n"
+
+        // Connect first, pause so server `accept()` runs before any bytes arrive, then split header and body.
+        let response = try _sendSplitOverUnixSocket(
+            path: socketPath,
+            chunks: [Data(header.utf8), Data(body.utf8)],
+            delayBetweenChunksMs: 25
+        )
+        #expect(response.contains("200 OK"))
+
+        try await Task.sleep(for: .milliseconds(80))
+        let events = received.withLock { $0 }
+        #expect(events.count == 1)
+        #expect(events.first?.sessionID == "split-1")
+        #expect(events.first?.agent == .claude)
+        #expect(events.first?.state == .running)
+        #expect(events.first?.project == "ping")
+    }
+
     @Test("Tracks multi-session priorities, preserves project context, and prunes expired sessions")
     @MainActor
     func agentMonitorLifecycle() {
@@ -360,6 +392,53 @@ struct AgentModuleTests {
         #expect(parsedPermission?.agent == .codex)
         #expect(parsedPermission?.state == .attention)
         #expect(parsedPermission?.label == "Bash")
+
+        let truncatedBody = Data("{\"session_id\":\"big\",\"truncated\":".utf8)
+        let queryFallback = AgentEventPayload.parse(
+            body: truncatedBody,
+            query: ["agent": "claude", "state": "running"]
+        )
+        #expect(queryFallback?.agent == .claude)
+        #expect(queryFallback?.state == .running)
+    }
+
+    private func _sendSplitOverUnixSocket(
+        path: String,
+        chunks: [Data],
+        delayBetweenChunksMs: UInt32
+    ) throws -> String {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(fd >= 0)
+        defer { close(fd) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            buf.initializeMemory(as: UInt8.self, repeating: 0)
+            for (index, byte) in bytes.enumerated() {
+                buf[index] = byte
+            }
+        }
+
+        let connected = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        #expect(connected == 0)
+
+        for chunk in chunks {
+            usleep(delayBetweenChunksMs * 1000)
+            chunk.withUnsafeBytes { raw in
+                _ = send(fd, raw.baseAddress, raw.count, 0)
+            }
+        }
+
+        var replyBuf = [UInt8](repeating: 0, count: 512)
+        let n = read(fd, &replyBuf, replyBuf.count)
+        guard n > 0 else { return "" }
+        return String(decoding: replyBuf[0..<n], as: UTF8.self)
     }
 
     private func _sendOverUnixSocket(path: String, payload: Data, expectReply: Bool) throws -> String {

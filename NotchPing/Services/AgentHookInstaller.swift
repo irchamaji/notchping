@@ -350,17 +350,19 @@ nonisolated struct AgentHookInstaller: Sendable {
         SOCK="\(escapedSocket)"
         if [ -S "$SOCK" ]; then
           if [ -t 0 ]; then
-            /usr/bin/curl -sS --max-time 0.4 --unix-socket "$SOCK" \\
+            /usr/bin/curl -sS --max-time 1.0 --unix-socket "$SOCK" \\
               -X POST "http://localhost/hook" \\
               --url-query "agent=${AGENT}" \\
               --url-query "state=${STATE}" \\
+              -H "Expect:" \\
               -H "Content-Type: application/json" \\
               --data '{}' >/dev/null 2>&1 || true
           else
-            /usr/bin/curl -sS --max-time 0.4 --unix-socket "$SOCK" \\
+            /usr/bin/curl -sS --max-time 1.0 --unix-socket "$SOCK" \\
               -X POST "http://localhost/hook" \\
               --url-query "agent=${AGENT}" \\
               --url-query "state=${STATE}" \\
+              -H "Expect:" \\
               -H "Content-Type: application/json" \\
               --data-binary @- >/dev/null 2>&1 || true
           fi
@@ -402,7 +404,7 @@ nonisolated struct AgentHookInstaller: Sendable {
 
           [ -S "$SOCK" ] || return 0
 
-          set -- /usr/bin/curl -sS --max-time 0.5 --unix-socket "$SOCK" -X POST "http://localhost/event"
+          set -- /usr/bin/curl -sS --max-time 1.0 --unix-socket "$SOCK" -X POST "http://localhost/event"
           set -- "$@" --url-query "state=${_state}"
           set -- "$@" --url-query "agent=${_agent}"
           [ -n "$_id" ] && set -- "$@" --url-query "id=${_id}"
@@ -410,7 +412,7 @@ nonisolated struct AgentHookInstaller: Sendable {
           [ -n "$_label" ] && set -- "$@" --url-query "label=${_label}"
           [ -n "$_pid" ] && set -- "$@" --url-query "pid=${_pid}"
           [ -n "$_ttl" ] && set -- "$@" --url-query "ttl=${_ttl}"
-          set -- "$@" -H "Content-Type: application/json" --data '{}'
+          set -- "$@" -H "Expect:" -H "Content-Type: application/json" --data '{}'
 
           "$@" >/dev/null 2>&1 || true
         }

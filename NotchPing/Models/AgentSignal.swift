@@ -135,6 +135,9 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
             json = [:]
         } else if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             json = object
+        } else if query["state"] != nil {
+            // Preserve explicit query-parameter lifecycle events even if stdin was non-JSON or truncated.
+            json = [:]
         } else {
             return nil
         }

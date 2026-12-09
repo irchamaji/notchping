@@ -6,7 +6,7 @@ import OSLog
 /// (`curl --unix-socket`) and raw JSON lines (`nc -U`) for AI agent lifecycle events.
 nonisolated final class AgentSocketServer: @unchecked Sendable {
     private static let _logger = Logger(subsystem: "dev.ircham.NotchPing", category: "AgentSocketServer")
-    private static let MAX_PAYLOAD_BYTES = 64 * 1024
+    private static let MAX_PAYLOAD_BYTES = 512 * 1024
     private static let READ_TIMEOUT_USEC: Int32 = 300_000 // 300ms
 
     let socketPath: String
@@ -160,6 +160,13 @@ nonisolated final class AgentSocketServer: @unchecked Sendable {
     private func _handleClient(fd: Int32) {
         defer { close(fd) }
 
+        // On macOS/BSD, `accept()` inherits `O_NONBLOCK` from `_listenFD`.
+        // Clear it on the client socket so `SO_RCVTIMEO` applies instead of failing immediately with `EAGAIN`.
+        let clientFlags = fcntl(fd, F_GETFL, 0)
+        if clientFlags >= 0 && (clientFlags & O_NONBLOCK) != 0 {
+            _ = fcntl(fd, F_SETFL, clientFlags & ~O_NONBLOCK)
+        }
+
         var timeout = timeval(tv_sec: 0, tv_usec: Self.READ_TIMEOUT_USEC)
         _ = withUnsafePointer(to: &timeout) { ptr in
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, ptr, socklen_t(MemoryLayout<timeval>.size))
@@ -227,6 +234,8 @@ nonisolated final class AgentSocketServer: @unchecked Sendable {
                    data.contains(0x0A) {
                     break
                 }
+            } else if bytesRead < 0 && errno == EINTR {
+                continue
             } else {
                 break
             }
