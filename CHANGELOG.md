@@ -4,6 +4,16 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-10
+
+### Added
+- **Expanding Notch Rim Pulse:** Combined expanding AI agent alerts with the live `NotchSignalCompositor` pulse so the active priority signal (beat waves, sweeps, or glow) animates directly along the expanding notch outline, controlled by a new **Sync Rim Pulse with Notch Signal** toggle.
+- **Dedicated Notch Priority Pane:** Moved **Notch Priority Queue** out of **Overview** into its own **Notch Priority** sidebar tab, and turned **Overview** into a clean live status & active signal dashboard.
+- **Per-Signal Amber & Red Status Label Controls:** Split the auto-show status label setting into individual Amber and Red signal toggles inside **Settings → Appearance**.
+
+### Changed
+- **Refined Settings Layout & Dependencies:** Split expanding alert preferences into **Needs You** and **Finished** sections, replaced conditional hide/show controls with `.disabled(...)` states, moved Ping controls into the Status header, removed duplicate Battery alert-label controls, and expanded the default Settings window size to `700×560`.
+
 ## [1.4.0] - 2026-12-10
 
 ### Added
