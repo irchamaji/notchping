@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Settings tab for configuring AI Agent notch signals, one-click hook installation, and CLI helpers.
+/// Settings tab for configuring AI Agent notch signals, expanding alerts, one-click hook installation, and CLI helpers.
 struct AgentSettingsView: View {
     let agentMonitor: AgentMonitor
+    let herdrMonitor: HerdrMonitor
     let hookInstaller: AgentHookInstaller
+    let soundPlayer: AlertSoundPlayer
     @Bindable var settings: AppSettings
+    let onPreviewAlert: (Bool) -> Void
 
     @State private var _hookStatuses: [AgentIntegration: AgentHookStatus] = [:]
     @State private var _actionError: String?
@@ -26,8 +29,110 @@ struct AgentSettingsView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
+
+                Toggle("Monitor Herdr Terminals Automatically", isOn: $settings.herdrMonitorEnabled)
+                    .disabled(!settings.aiAgentsEnabled)
+
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(_herdrStatusColor)
+                        .frame(width: 7, height: 7)
+                    Text(_herdrStatusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
             } header: {
                 Text("AI Agents")
+            }
+
+            Section("Expanding Notch Alerts") {
+                Toggle("Show Expanding Alerts from Notch", isOn: $settings.agentAlertsEnabled)
+                    .disabled(!settings.aiAgentsEnabled)
+
+                Group {
+                    Toggle("Show \"Needs you\" alerts", isOn: $settings.showBlockedAlerts)
+
+                    if settings.showBlockedAlerts {
+                        Picker("Needs you stays for", selection: $settings.blockedAlertSeconds) {
+                            ForEach(AppSettings.ALERT_DURATION_OPTIONS, id: \.self) { sec in
+                                Text("\(sec) seconds").tag(sec)
+                            }
+                        }
+
+                        Picker("Needs you sound", selection: $settings.blockedAlertSound) {
+                            Text(AlertSoundPlayer.none).tag(AlertSoundPlayer.none)
+                            Divider()
+                            ForEach(AlertSoundPlayer.availableSounds) { sound in
+                                Text(sound.name).tag(sound.name)
+                            }
+                        }
+                        .onChange(of: settings.blockedAlertSound) { _, name in
+                            soundPlayer.play(name: name, volume: settings.alertSoundVolume)
+                        }
+                    }
+
+                    Toggle("Show \"Finished\" alerts", isOn: $settings.showDoneAlerts)
+
+                    if settings.showDoneAlerts {
+                        Picker("Finished stays for", selection: $settings.doneAlertSeconds) {
+                            ForEach(AppSettings.ALERT_DURATION_OPTIONS, id: \.self) { sec in
+                                Text("\(sec) seconds").tag(sec)
+                            }
+                        }
+
+                        Picker("Finished sound", selection: $settings.doneAlertSound) {
+                            Text(AlertSoundPlayer.none).tag(AlertSoundPlayer.none)
+                            Divider()
+                            ForEach(AlertSoundPlayer.availableSounds) { sound in
+                                Text(sound.name).tag(sound.name)
+                            }
+                        }
+                        .onChange(of: settings.doneAlertSound) { _, name in
+                            soundPlayer.play(name: name, volume: settings.alertSoundVolume)
+                        }
+                    }
+
+                    Toggle("Mute Alert Sounds", isOn: $settings.alertSoundsMuted)
+
+                    HStack(spacing: 10) {
+                        Text("Alert Volume")
+                        Spacer()
+                        Image(systemName: "speaker.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $settings.alertSoundVolume, in: 0...1) {
+                            Text("Alert Volume")
+                        } onEditingChanged: { editing in
+                            if !editing {
+                                soundPlayer.play(name: settings.doneAlertSound, volume: settings.alertSoundVolume)
+                            }
+                        }
+                        .frame(width: 150)
+                        Image(systemName: "speaker.wave.3.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if #available(macOS 26, *) {
+                        Toggle("Liquid Glass Alert Accents", isOn: $settings.liquidGlassAlertsEnabled)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("Preview \"Needs you\"") {
+                            onPreviewAlert(true)
+                        }
+                        .controlSize(.small)
+
+                        Button("Preview \"Finished\"") {
+                            onPreviewAlert(false)
+                        }
+                        .controlSize(.small)
+
+                        Spacer()
+                    }
+                }
+                .disabled(!settings.aiAgentsEnabled || !settings.agentAlertsEnabled)
             }
 
             Section {
@@ -212,6 +317,26 @@ struct AgentSettingsView: View {
             guard !Task.isCancelled else { return }
             _copiedFeedback = nil
         }
+    }
+
+    private var _herdrStatusColor: Color {
+        guard settings.aiAgentsEnabled, settings.herdrMonitorEnabled else { return .secondary }
+        if herdrMonitor.isConnected {
+            return Color(red: 0.19, green: 0.86, blue: 0.43)
+        }
+        return herdrMonitor.isCLIAvailable ? NotchSignalColor.amber.swiftUIColor : .secondary
+    }
+
+    private var _herdrStatusText: String {
+        guard settings.aiAgentsEnabled, settings.herdrMonitorEnabled else {
+            return "Herdr monitor disabled"
+        }
+        if herdrMonitor.isConnected {
+            return "Connected to Herdr (hc events)"
+        }
+        return herdrMonitor.isCLIAvailable
+            ? "Herdr CLI found · waiting for Herdr server"
+            : "Herdr CLI (hc) not installed"
     }
 
     private func _color(for state: AgentState) -> Color {

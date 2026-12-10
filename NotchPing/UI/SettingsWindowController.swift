@@ -5,30 +5,43 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let _monitor: PingMonitor
     private let _agentMonitor: AgentMonitor
+    private let _herdrMonitor: HerdrMonitor
     private let _batteryMonitor: BatteryMonitor
     private let _hookInstaller: AgentHookInstaller
+    private let _soundPlayer: AlertSoundPlayer
     private let _settings: AppSettings
     private let _updater: UpdateController
+    private let _onPreviewAlert: (Bool) -> Void
+    private let _router = SettingsRouter()
     private var _window: NSWindow?
 
     init(
         monitor: PingMonitor,
         agentMonitor: AgentMonitor,
+        herdrMonitor: HerdrMonitor,
         batteryMonitor: BatteryMonitor,
         hookInstaller: AgentHookInstaller,
+        soundPlayer: AlertSoundPlayer,
         settings: AppSettings,
-        updater: UpdateController
+        updater: UpdateController,
+        onPreviewAlert: @escaping (Bool) -> Void
     ) {
         self._monitor = monitor
         self._agentMonitor = agentMonitor
+        self._herdrMonitor = herdrMonitor
         self._batteryMonitor = batteryMonitor
         self._hookInstaller = hookInstaller
+        self._soundPlayer = soundPlayer
         self._settings = settings
         self._updater = updater
+        self._onPreviewAlert = onPreviewAlert
         super.init()
     }
 
-    func show() {
+    func show(pane: SettingsView.SettingsPane? = nil) {
+        if let pane {
+            _router.selectedPane = pane
+        }
         if let existing = _window {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
@@ -38,10 +51,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let rootView = SettingsView(
             monitor: _monitor,
             agentMonitor: _agentMonitor,
+            herdrMonitor: _herdrMonitor,
             batteryMonitor: _batteryMonitor,
             hookInstaller: _hookInstaller,
+            soundPlayer: _soundPlayer,
             settings: _settings,
-            updater: _updater
+            updater: _updater,
+            router: _router,
+            onPreviewAlert: _onPreviewAlert
         )
         let hostingController = NSHostingController(rootView: rootView)
 

@@ -29,7 +29,7 @@ nonisolated enum AgentKind: String, Codable, Equatable, Hashable, Sendable, Case
     static func parse(_ raw: String?) -> AgentKind {
         guard let raw else { return .generic }
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "claude", "claude-code", "claudecode":
+        case "claude", "claude-code", "claudecode", "claude code":
             return .claude
         case "gemini", "gemini-cli", "geminicli":
             return .gemini
@@ -37,7 +37,7 @@ nonisolated enum AgentKind: String, Codable, Equatable, Hashable, Sendable, Case
             return .antigravity
         case "codex", "codex-cli", "openai-codex":
             return .codex
-        case "cursor":
+        case "cursor", "cursor-agent":
             return .cursor
         default:
             return .generic
@@ -103,7 +103,7 @@ nonisolated enum AgentState: String, Codable, Equatable, Hashable, Sendable {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "running", "working", "thinking", "active", "start", "started", "in_progress":
             return .running
-        case "attention", "approval", "permission", "waiting", "input", "needs_approval", "needs_input":
+        case "attention", "approval", "permission", "waiting", "input", "needs_approval", "needs_input", "blocked", "needs_you", "needs-you", "question", "auth":
             return .attention
         case "done", "completed", "complete", "finished", "success", "stop", "stopped":
             return .done
@@ -117,7 +117,7 @@ nonisolated enum AgentState: String, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Normalized inbound event decoded from either direct JSON or Claude/Gemini hook stdin payloads.
+/// Normalized inbound event decoded from direct JSON, hooks, CLI, or external agent watchers.
 nonisolated struct AgentEventPayload: Equatable, Sendable {
     let sessionID: String
     let agent: AgentKind
@@ -126,16 +126,52 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
     let label: String?
     let pid: Int32?
     let ttlSeconds: TimeInterval?
+    let space: String?
+    let tab: String?
+    let message: String?
+    let source: String
+    let stamp: Double
+    let displayAgentName: String?
+
+    init(
+        sessionID: String,
+        agent: AgentKind,
+        state: AgentState,
+        project: String?,
+        label: String?,
+        pid: Int32?,
+        ttlSeconds: TimeInterval?,
+        space: String? = nil,
+        tab: String? = nil,
+        message: String? = nil,
+        source: String = "socket",
+        stamp: Double = 0,
+        displayAgentName: String? = nil
+    ) {
+        self.sessionID = sessionID
+        self.agent = agent
+        self.state = state
+        self.project = project
+        self.label = label
+        self.pid = pid
+        self.ttlSeconds = ttlSeconds
+        self.space = space
+        self.tab = tab
+        self.message = message
+        self.source = source
+        self.stamp = stamp
+        self.displayAgentName = displayAgentName
+    }
 
     /// Parses either a direct event JSON payload or a raw Claude Code / Gemini CLI hook body
-    /// combined with optional query parameters (`agent`, `state`, `id`, `project`, `label`, `pid`, `ttl`).
+    /// combined with optional query parameters (`agent`, `state`, `kind`, `id`, `project`, `space`, `tab`, `message`, `label`, `pid`, `ttl`, `stamp`, `source`).
     static func parse(body: Data, query: [String: String] = [:]) -> AgentEventPayload? {
         let json: [String: Any]
         if body.isEmpty {
             json = [:]
         } else if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             json = object
-        } else if query["state"] != nil {
+        } else if query["state"] != nil || query["kind"] != nil {
             // Preserve explicit query-parameter lifecycle events even if stdin was non-JSON or truncated.
             json = [:]
         } else {
@@ -157,6 +193,8 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
             ?? (json["hookEventName"] as? String)
         var rawState = query["state"]
             ?? (json["state"] as? String)
+            ?? query["kind"]
+            ?? (json["kind"] as? String)
             ?? _inferState(fromHookEvent: hookEvent, notificationType: notificationType)
         if hookEvent == "Stop" || rawState?.lowercased() == "done" {
             let terminationReason = _nonEmpty(json["terminationReason"] as? String)?.uppercased()
@@ -170,28 +208,56 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
             return nil
         }
 
-        let rawAgent = query["agent"]
-            ?? query["source"]
-            ?? (json["agent"] as? String)
-            ?? (json["source"] as? String)
+        let explicitAgent = _nonEmpty(query["agent"]) ?? _nonEmpty(json["agent"] as? String)
+        let rawSourceField = _nonEmpty(query["source"]) ?? _nonEmpty(json["source"] as? String)
+        let rawAgent = explicitAgent ?? rawSourceField
         let agent = AgentKind.parse(rawAgent)
+        let displayAgentName = explicitAgent
+
+        let resolvedSource: String
+        if let origin = _nonEmpty(query["origin"]) ?? _nonEmpty(json["origin"] as? String) {
+            resolvedSource = origin
+        } else if explicitAgent != nil, let rawSourceField {
+            resolvedSource = rawSourceField.lowercased()
+        } else {
+            resolvedSource = "socket"
+        }
 
         let rawPID = _parseInt32(query["pid"]) ?? _parseInt32(json["pid"])
 
         let rawSessionID = _nonEmpty(query["session_id"])
             ?? _nonEmpty(query["id"])
+            ?? _nonEmpty(query["terminal"])
             ?? _nonEmpty(json["session_id"] as? String)
             ?? _nonEmpty(json["sessionId"] as? String)
             ?? _nonEmpty(json["conversationId"] as? String)
+            ?? _nonEmpty(json["conversation_id"] as? String)
+            ?? _nonEmpty(json["terminal"] as? String)
             ?? _nonEmpty(json["id"] as? String)
         let sessionID = rawSessionID ?? rawPID.map { "pid-\($0)" } ?? "default"
 
         let rawCWD = _nonEmpty(query["cwd"])
             ?? _nonEmpty(json["cwd"] as? String)
             ?? _nonEmpty((json["workspacePaths"] as? [String])?.first)
+            ?? _nonEmpty((json["workspace_roots"] as? [String])?.first)
         let explicitProject = _nonEmpty(query["project"])
             ?? _nonEmpty(json["project"] as? String)
-        let project = explicitProject ?? rawCWD.flatMap(_projectName(fromPath:))
+        let space = _nonEmpty(query["space"])
+            ?? _nonEmpty(json["space"] as? String)
+            ?? _nonEmpty(json["workspace"] as? String)
+        let project = explicitProject ?? space ?? rawCWD.flatMap(_projectName(fromPath:))
+
+        let tab = _nonEmpty(query["tab"])
+            ?? _nonEmpty(json["tab"] as? String)
+            ?? _nonEmpty(json["tab_name"] as? String)
+            ?? _nonEmpty(json["tabName"] as? String)
+
+        let message = _nonEmpty(query["message"])
+            ?? _nonEmpty(json["message"] as? String)
+            ?? _nonEmpty(json["msg"] as? String)
+            ?? _nonEmpty(json["text"] as? String)
+            ?? _nonEmpty(json["body"] as? String)
+            ?? _nonEmpty(json["summary"] as? String)
 
         let rawTool = _nonEmpty(json["tool_name"] as? String)
             ?? _nonEmpty(json["toolName"] as? String)
@@ -203,6 +269,10 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
         let label = explicitLabel ?? rawTool
 
         let ttl = _parseDouble(query["ttl"]) ?? _parseDouble(json["ttl"])
+        let stamp = _parseDouble(query["stamp"])
+            ?? _parseDouble(json["stamp"])
+            ?? _parseDouble(json["status_ms"])
+            ?? 0
 
         return AgentEventPayload(
             sessionID: sessionID,
@@ -211,7 +281,13 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
             project: project,
             label: label,
             pid: rawPID,
-            ttlSeconds: ttl.flatMap { $0 > 0 ? $0 : nil }
+            ttlSeconds: ttl.flatMap { $0 > 0 ? $0 : nil },
+            space: space,
+            tab: tab,
+            message: message,
+            source: resolvedSource,
+            stamp: max(0, stamp),
+            displayAgentName: displayAgentName
         )
     }
 
@@ -224,11 +300,11 @@ nonisolated struct AgentEventPayload: Equatable, Sendable {
         }
         guard let hookEvent else { return nil }
         switch hookEvent {
-        case "UserPromptSubmit", "PreToolUse", "PreInvocation", "PostToolUse", "BeforeAgent", "BeforeTool":
+        case "UserPromptSubmit", "PreToolUse", "PreInvocation", "PostToolUse", "BeforeAgent", "BeforeTool", "beforeSubmitPrompt":
             return "running"
         case "PermissionRequest", "Notification":
             return "attention"
-        case "Stop", "AfterAgent":
+        case "Stop", "AfterAgent", "stop", "afterAgentResponse":
             return "done"
         case "Interrupt", "SessionEnd":
             return "clear"
@@ -302,6 +378,76 @@ nonisolated struct AgentSession: Identifiable, Equatable, Sendable {
     let updatedAt: Date
     let expiresAt: Date
     let transitionID: UInt64
+    let space: String?
+    let tab: String?
+    let message: String?
+    let source: String
+    let stamp: Double
+    let displayAgentName: String?
+
+    init(
+        id: String,
+        agent: AgentKind,
+        state: AgentState,
+        project: String?,
+        label: String?,
+        pid: Int32?,
+        updatedAt: Date,
+        expiresAt: Date,
+        transitionID: UInt64,
+        space: String? = nil,
+        tab: String? = nil,
+        message: String? = nil,
+        source: String = "socket",
+        stamp: Double = 0,
+        displayAgentName: String? = nil
+    ) {
+        self.id = id
+        self.agent = agent
+        self.state = state
+        self.project = project
+        self.label = label
+        self.pid = pid
+        self.updatedAt = updatedAt
+        self.expiresAt = expiresAt
+        self.transitionID = transitionID
+        self.space = space
+        self.tab = tab
+        self.message = message
+        self.source = source
+        self.stamp = stamp
+        self.displayAgentName = displayAgentName
+    }
+
+    func toAlert() -> AgentAlert? {
+        let kind: String
+        switch state {
+        case .attention:
+            kind = "blocked"
+        case .error:
+            kind = "error"
+        case .done:
+            kind = "done"
+        case .running, .clear:
+            return nil
+        }
+
+        let agentName = displayAgentName ?? agent.displayName
+        let resolvedSpace = space ?? project ?? ""
+        let resolvedMessage = message ?? label ?? ""
+
+        return AgentAlert(
+            kind: kind,
+            agent: agentName,
+            space: resolvedSpace,
+            tab: tab ?? "",
+            message: resolvedMessage,
+            terminal: id,
+            source: source,
+            agentKind: agent,
+            pid: pid
+        )
+    }
 
     /// Compact pill label shown beneath the notch, e.g. "Claude · Approval" or "Claude (ping)".
     var pillText: String {

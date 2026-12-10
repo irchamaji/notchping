@@ -1,6 +1,6 @@
 # NotchPing
 
-Minimal, open-source macOS ambient notch monitor that turns your MacBook physical notch outline into a unified peripheral status indicator for **network latency (ICMP Ping)** and **AI coding agents** (Claude Code, Gemini CLI, Antigravity, Codex, and generic CLI scripts).
+Minimal, open-source macOS ambient notch monitor that turns your MacBook physical notch outline into a unified peripheral status indicator and interactive alert surface for **network latency (ICMP Ping)** and **AI coding agents** (Claude Code, Gemini CLI, Antigravity, Codex, Cursor, Herdr, and generic CLI scripts).
 
 <p align="center">
   <img src="docs/demo.gif" alt="NotchPing ambient notch stroke animation showing healthy green fade-out, moderate yellow beat, high/RTO red beat, and hover latency pill" width="760" />
@@ -16,10 +16,12 @@ Minimal, open-source macOS ambient notch monitor that turns your MacBook physica
   4. **Ping Moderate (`50–120 ms`):** Yellow calm symmetrical beat.
   5. **AI Done:** Green **2x burst** wave that holds briefly and fades out cleanly.
   6. **Ping Healthy (`< 50 ms`):** Green sweep on startup/recovery, then fades out so the notch stays invisible when idle.
+- **Expanding Notch Alerts for AI Agents:** Interactive notch card grows smoothly from the notch when an AI agent needs input, hits an error, or finishes a task — with priority queueing ("Needs you" first), hover-to-hold, flick-up to dismiss, click-to-focus, per-type sounds, and optional Liquid Glass accents on macOS 26+.
 - **AI Agent Integrations & Local Unix Socket:**
   - Local `0600` Unix domain socket (`~/Library/Application Support/NotchPing/agent.sock`) accepting both HTTP POST (`curl --unix-socket`) and raw JSON lines (`nc -U`), with auto-TTL and PID exit watchers.
-  - **One-click Hook Setup** in Settings (non-destructive JSON merge) for **Claude Code** (`~/.claude/settings.json`), **Gemini CLI** (`~/.gemini/settings.json`), **Antigravity** (`~/.gemini/config/hooks.json`), and **Codex** (`~/.codex/hooks.json`).
-  - **Generic CLI (`notchctl`):** Send manual states (`running`, `attention`, `done`, `error`, `clear`) or wrap any command (`notchctl wrap --label "Build" -- xcodebuild ...`).
+  - **Direct Herdr Monitoring:** Automatically subscribes to Herdr's `hc events --json` stream (no Herdr mod required), extracting questions/summaries and focusing terminals on click.
+  - **One-click Hook Setup** in Settings (non-destructive JSON merge) for **Claude Code** (`~/.claude/settings.json`), **Gemini CLI** (`~/.gemini/settings.json`), **Antigravity** (`~/.gemini/config/hooks.json`), **Codex** (`~/.codex/hooks.json`), and **Cursor** (`~/.cursor/hooks.json`).
+  - **Generic CLI (`notchctl`):** Send manual states (`running`, `attention`, `done`, `error`, `clear`, with optional `--message`, `--space`, `--tab`) or wrap any command (`notchctl wrap --label "Build" -- xcodebuild ...`).
 - **Merged Hover Status Pill:** Hover over the notch to reveal live latency and active AI agent status in a compact capsule without intercepting clicks.
 - **Fullscreen Auto-Hide:** Automatically hides during fullscreen videos (YouTube, movies, native fullscreen Spaces).
 - **Sidebar Settings (`⌘,`) & Live State Previews:** Native macOS sidebar layout (**Overview**, **Ping**, **AI Agents**, **Appearance**, **Updates**) with live per-state preview controls for every Ping and AI Agent animation.
@@ -42,7 +44,8 @@ Download the latest `NotchPing-<version>.dmg` from [GitHub Releases](https://git
 
 Open **Settings (`⌘,`) → AI Agents**:
 
-- **Claude Code / Gemini CLI / Antigravity / Codex:** Click **Install Hooks** to safely merge lifecycle hooks into `~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.gemini/config/hooks.json`, or `~/.codex/hooks.json` without touching your other settings or hooks.
+- **Claude Code / Gemini CLI / Antigravity / Codex / Cursor:** Click **Install Hooks** to safely merge lifecycle hooks into `~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.gemini/config/hooks.json`, `~/.codex/hooks.json`, or `~/.cursor/hooks.json` without touching your other settings or hooks.
+- **Herdr:** Enabled automatically when `hc` is installed (`~/.local/bin/hc`) — no Herdr mod required.
 - **Generic CLI / Scripts (`notchctl`):**
   ```bash
   # Wrap any build, deploy, or CLI command
@@ -84,9 +87,9 @@ git commit -m "chore(release): bump version to v1.2.0"
 
 ## Architecture
 
-- `NotchPing/Models/` — `PingTarget`, `PingSample`, `PingStatistics`, `AgentSignal`, `NotchSignal` (Priority Queue Compositor & `NotchPreviewState`), `NotchBeatWave`, `AppSettings`.
-- `NotchPing/Services/` — `ICMPPacketCodec`, `ICMPPingClient`, `PingMonitor`, `AgentSocketServer`, `AgentMonitor`, `AgentHookInstaller`, `NotchHoverMonitor`, `FullscreenDetector`, `SkyLightSpaceHost`, `UpdateController`.
-- `NotchPing/UI/` — `NotchGeometry`, `NotchOutlineShape`, `NotchOverlayView`, `NotchOverlayPanel`, `NotchOverlayController`, `MenuBarMenuView`, `SettingsView`, `AgentSettingsView`, `SettingsWindowController`, `CustomTargetPrompt`.
+- `NotchPing/Models/` — `PingTarget`, `PingSample`, `PingStatistics`, `AgentSignal`, `AlertQueue`, `NotchSignal` (Priority Queue Compositor & `NotchPreviewState`), `NotchBeatWave`, `BatterySignal`, `AppSettings`.
+- `NotchPing/Services/` — `ICMPPacketCodec`, `ICMPPingClient`, `PingMonitor`, `AgentSocketServer`, `AgentMonitor`, `AgentHookInstaller`, `HerdrMonitor`, `HerdrScreenParser`, `AgentActivator`, `AlertSoundPlayer`, `NotchHoverMonitor`, `FullscreenDetector`, `SkyLightSpaceHost`, `BatteryMonitor`, `UpdateController`.
+- `NotchPing/UI/` — `NotchGeometry`, `NotchOutlineShape`, `NotchOverlayView`, `NotchOverlayPanel`, `NotchOverlayController`, `NotchAlertModel`, `NotchAlertView`, `NotchAlertPanel`, `NotchAlertController`, `MenuBarMenuView`, `SettingsView`, `AgentSettingsView`, `BatterySettingsView`, `SettingsWindowController`, `CustomTargetPrompt`.
 - `NotchPingTests/` — Swift Testing unit tests.
 
 ## License

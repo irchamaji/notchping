@@ -6,6 +6,7 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
     case geminiCLI
     case antigravity
     case codex
+    case cursor
 
     var id: String { rawValue }
 
@@ -19,6 +20,8 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
             "Antigravity"
         case .codex:
             "Codex"
+        case .cursor:
+            "Cursor"
         }
     }
 
@@ -32,6 +35,8 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
             "~/.gemini/config/hooks.json"
         case .codex:
             "~/.codex/hooks.json"
+        case .cursor:
+            "~/.cursor/hooks.json"
         }
     }
 
@@ -45,13 +50,15 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
             "antigravity"
         case .codex:
             "codex"
+        case .cursor:
+            "cursor"
         }
     }
 
-    /// Top-level JSON key holding the event map (`hooks` for Claude/Gemini/Codex, named hook key for Antigravity).
+    /// Top-level JSON key holding the event map (`hooks` for Claude/Gemini/Codex/Cursor, named hook key for Antigravity).
     var rootHooksKey: String {
         switch self {
-        case .claudeCode, .geminiCLI, .codex:
+        case .claudeCode, .geminiCLI, .codex, .cursor:
             "hooks"
         case .antigravity:
             "notchping"
@@ -109,6 +116,12 @@ nonisolated enum AgentIntegration: String, CaseIterable, Identifiable, Sendable 
                 HookSpec(eventName: "Stop", state: "done"),
                 HookSpec(eventName: "Interrupt", state: "clear"),
                 HookSpec(eventName: "SessionEnd", state: "clear"),
+            ]
+        case .cursor:
+            [
+                HookSpec(eventName: "beforeSubmitPrompt", state: "running", isGrouped: false),
+                HookSpec(eventName: "afterAgentResponse", state: "done", isGrouped: false),
+                HookSpec(eventName: "stop", state: "done", isGrouped: false),
             ]
         }
     }
@@ -173,6 +186,10 @@ nonisolated struct AgentHookInstaller: Sendable {
         case .codex:
             homeDirectory
                 .appendingPathComponent(".codex", isDirectory: true)
+                .appendingPathComponent("hooks.json")
+        case .cursor:
+            homeDirectory
+                .appendingPathComponent(".cursor", isDirectory: true)
                 .appendingPathComponent("hooks.json")
         }
     }
@@ -240,6 +257,9 @@ nonisolated struct AgentHookInstaller: Sendable {
             hooks[spec.eventName] = entries
         }
 
+        if integration == .cursor, root["version"] == nil {
+            root["version"] = 1
+        }
         root[integration.rootHooksKey] = hooks
         try _writeJSONObject(root, to: url)
     }
@@ -354,6 +374,7 @@ nonisolated struct AgentHookInstaller: Sendable {
               -X POST "http://localhost/hook" \\
               --url-query "agent=${AGENT}" \\
               --url-query "state=${STATE}" \\
+              --url-query "pid=${PPID}" \\
               -H "Expect:" \\
               -H "Content-Type: application/json" \\
               --data '{}' >/dev/null 2>&1 || true
@@ -362,6 +383,7 @@ nonisolated struct AgentHookInstaller: Sendable {
               -X POST "http://localhost/hook" \\
               --url-query "agent=${AGENT}" \\
               --url-query "state=${STATE}" \\
+              --url-query "pid=${PPID}" \\
               -H "Expect:" \\
               -H "Content-Type: application/json" \\
               --data-binary @- >/dev/null 2>&1 || true
@@ -370,6 +392,8 @@ nonisolated struct AgentHookInstaller: Sendable {
         # Antigravity parses hook stdout strictly as protojson JSON.
         if [ "$AGENT" = "antigravity" ]; then
           printf '{}\\n'
+        elif [ "$AGENT" = "cursor" ]; then
+          printf '{"continue":true}\\n'
         fi
         exit 0
         """
@@ -387,7 +411,7 @@ nonisolated struct AgentHookInstaller: Sendable {
         usage() {
           cat <<'EOF'
         Usage:
-          notchctl <running|attention|done|error|clear> [--label TEXT] [--project NAME] [--agent NAME] [--id ID] [--ttl SEC]
+          notchctl <running|attention|done|error|clear> [--label TEXT] [--message TEXT] [--project NAME] [--space NAME] [--tab NAME] [--agent NAME] [--id ID] [--ttl SEC]
           notchctl wrap [--label TEXT] [--project NAME] [--agent NAME] [--id ID] -- <command...>
           notchctl health
         EOF
@@ -401,6 +425,9 @@ nonisolated struct AgentHookInstaller: Sendable {
           _label="$5"
           _pid="$6"
           _ttl="$7"
+          _message="${8:-}"
+          _space="${9:-}"
+          _tab="${10:-}"
 
           [ -S "$SOCK" ] || return 0
 
@@ -412,6 +439,9 @@ nonisolated struct AgentHookInstaller: Sendable {
           [ -n "$_label" ] && set -- "$@" --url-query "label=${_label}"
           [ -n "$_pid" ] && set -- "$@" --url-query "pid=${_pid}"
           [ -n "$_ttl" ] && set -- "$@" --url-query "ttl=${_ttl}"
+          [ -n "$_message" ] && set -- "$@" --url-query "message=${_message}"
+          [ -n "$_space" ] && set -- "$@" --url-query "space=${_space}"
+          [ -n "$_tab" ] && set -- "$@" --url-query "tab=${_tab}"
           set -- "$@" -H "Expect:" -H "Content-Type: application/json" --data '{}'
 
           "$@" >/dev/null 2>&1 || true
@@ -440,7 +470,10 @@ nonisolated struct AgentHookInstaller: Sendable {
         AGENT="agent"
         SESSION_ID="cli-$$"
         PROJECT="$(basename "$PWD")"
+        SPACE=""
+        TAB=""
         LABEL=""
+        MESSAGE=""
         TTL=""
 
         while [ $# -gt 0 ]; do
@@ -448,7 +481,10 @@ nonisolated struct AgentHookInstaller: Sendable {
             --agent) AGENT="$2"; shift 2 ;;
             --id|--session) SESSION_ID="$2"; shift 2 ;;
             --project) PROJECT="$2"; shift 2 ;;
+            --space) SPACE="$2"; shift 2 ;;
+            --tab) TAB="$2"; shift 2 ;;
             --label) LABEL="$2"; shift 2 ;;
+            --message) MESSAGE="$2"; shift 2 ;;
             --ttl) TTL="$2"; shift 2 ;;
             --) shift; break ;;
             *) break ;;
@@ -487,7 +523,7 @@ nonisolated struct AgentHookInstaller: Sendable {
             if [ "$SESSION_ID" = "cli-$$" ]; then
               SESSION_ID="cli-default"
             fi
-            send_event "$CMD" "$AGENT" "$SESSION_ID" "$PROJECT" "$LABEL" "" "$TTL"
+            send_event "$CMD" "$AGENT" "$SESSION_ID" "$PROJECT" "$LABEL" "" "$TTL" "$MESSAGE" "$SPACE" "$TAB"
             ;;
           *)
             echo "Unknown command: $CMD" >&2

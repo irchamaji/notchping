@@ -243,11 +243,13 @@ struct AgentModuleTests {
         try installer.install(for: .geminiCLI)
         try installer.install(for: .antigravity)
         try installer.install(for: .codex)
+        try installer.install(for: .cursor)
 
         #expect(installer.status(for: .claudeCode) == .installed)
         #expect(installer.status(for: .geminiCLI) == .installed)
         #expect(installer.status(for: .antigravity) == .installed)
         #expect(installer.status(for: .codex) == .installed)
+        #expect(installer.status(for: .cursor) == .installed)
         #expect(FileManager.default.isExecutableFile(atPath: installer.hookScriptURL.path))
         #expect(FileManager.default.isExecutableFile(atPath: installer.cliScriptURL.path))
 
@@ -400,6 +402,112 @@ struct AgentModuleTests {
         )
         #expect(queryFallback?.agent == .claude)
         #expect(queryFallback?.state == .running)
+    }
+
+    @Test("Parses rich alert fields (space, tab, message, stamp, source) and Cursor hooks")
+    func parsesRichAlertFieldsAndCursorHooks() {
+        let body = Data("""
+        {
+          "kind": "blocked",
+          "agent": "Claude Code",
+          "space": "herdr-notch",
+          "tab": "fix-panel",
+          "message": "Do you want to allow this edit?",
+          "terminal": "t42",
+          "source": "herdr",
+          "stamp": 1796871845274
+        }
+        """.utf8)
+
+        let parsed = AgentEventPayload.parse(body: body)
+        #expect(parsed != nil)
+        #expect(parsed?.agent == .claude)
+        #expect(parsed?.state == .attention)
+        #expect(parsed?.space == "herdr-notch")
+        #expect(parsed?.tab == "fix-panel")
+        #expect(parsed?.message == "Do you want to allow this edit?")
+        #expect(parsed?.sessionID == "t42")
+        #expect(parsed?.source == "herdr")
+        #expect(parsed?.stamp == 1796871845274)
+
+        let cursorBody = Data("""
+        {
+          "conversation_id": "cur-9",
+          "workspace_roots": ["/Users/dev/projects/app"],
+          "hook_event_name": "stop"
+        }
+        """.utf8)
+        let cursorParsed = AgentEventPayload.parse(body: cursorBody, query: ["agent": "cursor"])
+        #expect(cursorParsed?.agent == .cursor)
+        #expect(cursorParsed?.sessionID == "cur-9")
+        #expect(cursorParsed?.project == "app")
+        #expect(cursorParsed?.state == .done)
+    }
+
+    @Test("Emits alert events from AgentMonitor and deduplicates by PID across sources")
+    @MainActor
+    func agentMonitorEmitsAlertsAndDeduplicatesPID() {
+        let monitor = AgentMonitor(socketPath: "/tmp/np-alert-\(UUID().uuidString.prefix(8)).sock")
+        var events: [AgentMonitorAlertEvent] = []
+        monitor.onAlertEvent = { events.append($0) }
+
+        monitor.ingest(
+            AgentEventPayload(
+                sessionID: "hook-1",
+                agent: .claude,
+                state: .attention,
+                project: "ping",
+                label: "Bash",
+                pid: 4242,
+                ttlSeconds: 60,
+                source: "hook"
+            )
+        )
+        #expect(events.count == 1)
+        if case .post(let alert, _) = events.first {
+            #expect(alert.blocked)
+            #expect(alert.terminal == "claude:hook-1")
+        } else {
+            Issue.record("Expected post event")
+        }
+
+        // Herdr event for the same PID supersedes the hook session and clears the old alert.
+        monitor.ingest(
+            AgentEventPayload(
+                sessionID: "t2",
+                agent: .claude,
+                state: .attention,
+                project: "ping",
+                label: nil,
+                pid: 4242,
+                ttlSeconds: 60,
+                space: "ping",
+                tab: "main",
+                message: "Allow edit?",
+                source: "herdr",
+                stamp: 500
+            )
+        )
+
+        #expect(monitor.sessions["claude:hook-1"] == nil)
+        #expect(monitor.sessions["herdr:t2"] != nil)
+        #expect(events.contains(.clear(terminal: "claude:hook-1", stamp: 500)))
+
+        // Moving back to running clears the alert.
+        monitor.ingest(
+            AgentEventPayload(
+                sessionID: "t2",
+                agent: .claude,
+                state: .running,
+                project: "ping",
+                label: nil,
+                pid: 4242,
+                ttlSeconds: 60,
+                source: "herdr",
+                stamp: 600
+            )
+        )
+        #expect(events.last == .clear(terminal: "herdr:t2", stamp: 600))
     }
 
     private func _sendSplitOverUnixSocket(

@@ -92,4 +92,54 @@ struct AppSettingsTests {
         #expect(!noGlow.isGlowEnabled)
         #expect(abs(noGlow.coreLineWidth - 1.5) < 1e-9)
     }
+
+    @Test("Persists and clamps agent expanding alert preferences")
+    func agentAlertSettingsPersistenceAndBehavior() {
+        let suiteName = "dev.ircham.NotchPingTests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Failed to create isolated UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.agentAlertsEnabled)
+        #expect(settings.showBlockedAlerts)
+        #expect(settings.showDoneAlerts)
+        #expect(settings.blockedAlertSeconds == 12)
+        #expect(settings.doneAlertSeconds == 6)
+        #expect(settings.blockedAlertSound == "Submarine")
+        #expect(settings.doneAlertSound == "Glass")
+        #expect(abs(settings.alertSoundVolume - 0.7) < 1e-9)
+        #expect(!settings.alertSoundsMuted)
+        #expect(settings.herdrMonitorEnabled)
+        #expect(settings.liquidGlassAlertsEnabled)
+
+        settings.showBlockedAlerts = false
+        settings.doneAlertSeconds = 20
+        settings.doneAlertSound = "Ping"
+        settings.alertSoundVolume = 2.5
+        settings.alertSoundsMuted = true
+        settings.herdrMonitorEnabled = false
+        settings.liquidGlassAlertsEnabled = false
+
+        #expect(abs(settings.alertSoundVolume - 1.0) < 1e-9)
+
+        let reloaded = AppSettings(defaults: defaults)
+        #expect(!reloaded.showBlockedAlerts)
+        #expect(reloaded.doneAlertSeconds == 20)
+        #expect(reloaded.doneAlertSound == "Ping")
+        #expect(abs(reloaded.alertSoundVolume - 1.0) < 1e-9)
+        #expect(reloaded.alertSoundsMuted)
+        #expect(!reloaded.herdrMonitorEnabled)
+        #expect(!reloaded.liquidGlassAlertsEnabled)
+
+        let blocked = AgentAlert(kind: "blocked", agent: "Claude", space: "ping", tab: "", message: "", terminal: "t1")
+        let done = AgentAlert(kind: "done", agent: "Claude", space: "ping", tab: "", message: "", terminal: "t2")
+        let preview = AgentAlert(kind: "blocked", agent: "Claude", space: "Preview", tab: "", message: "", terminal: "preview")
+        #expect(!reloaded.showsAlert(blocked))
+        #expect(reloaded.showsAlert(done))
+        #expect(reloaded.showsAlert(preview))
+        #expect(reloaded.alertDuration(for: done) == 20.0)
+    }
 }

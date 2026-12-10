@@ -3,7 +3,14 @@ import Foundation
 import Observation
 import OSLog
 
-/// Main-actor observable state machine managing active AI agent sessions received over the local Unix socket.
+nonisolated enum AgentMonitorAlertEvent: Equatable, Sendable {
+    case post(AgentAlert, stamp: Double)
+    case clear(terminal: String, stamp: Double)
+    case clearAll
+}
+
+/// Main-actor observable state machine managing active AI agent sessions received over the local Unix socket
+/// and external local agent watchers (e.g. Herdr).
 @Observable
 final class AgentMonitor {
     private static let _logger = Logger(subsystem: "dev.ircham.NotchPing", category: "AgentMonitor")
@@ -17,6 +24,8 @@ final class AgentMonitor {
     private(set) var sessions: [String: AgentSession] = [:]
     private(set) var isListening = false
     private(set) var lastEventDate: Date?
+
+    var onAlertEvent: ((AgentMonitorAlertEvent) -> Void)?
 
     var socketPath: String {
         _socketPath
@@ -55,10 +64,30 @@ final class AgentMonitor {
     /// Ingests a normalized agent lifecycle event, updating or clearing the corresponding session.
     func ingest(_ event: AgentEventPayload, now: Date = .now) {
         lastEventDate = now
-        let key = "\(event.agent.rawValue):\(event.sessionID)"
+        let key = event.source == "herdr"
+            ? "herdr:\(event.sessionID)"
+            : "\(event.agent.rawValue):\(event.sessionID)"
+
+        if let existing = sessions[key], event.stamp > 0, existing.stamp > 0, event.stamp < existing.stamp {
+            return
+        }
+
+        // Correlate across sources by PID so running Claude/Codex inside Herdr does not duplicate alerts.
+        if let pid = event.pid {
+            if event.source == "herdr" {
+                let duplicateHookKeys = sessions.compactMap { existingKey, session in
+                    (existingKey != key && session.source != "herdr" && session.pid == pid) ? existingKey : nil
+                }
+                for dupKey in duplicateHookKeys {
+                    _removeSession(key: dupKey, stamp: event.stamp)
+                }
+            } else if sessions.values.contains(where: { $0.source == "herdr" && $0.pid == pid }) {
+                return
+            }
+        }
 
         if event.state == .clear {
-            _removeSession(key: key)
+            _removeSession(key: key, stamp: event.stamp)
             return
         }
 
@@ -66,9 +95,14 @@ final class AgentMonitor {
         let ttl = event.ttlSeconds ?? event.state.defaultTTLSeconds
         let expiresAt = now.addingTimeInterval(max(0.5, ttl))
 
-        // Preserve project name from earlier events in the same session when a follow-up hook omits `cwd`.
+        // Preserve project/space/tab/pid context from earlier events in the same session when follow-up hooks omit them.
         let resolvedProject = event.project ?? existing?.project
+        let resolvedSpace = event.space ?? existing?.space
+        let resolvedTab = event.tab ?? existing?.tab
         let resolvedPID = event.pid ?? existing?.pid
+        let resolvedMessage: String? = (event.state == .running) ? nil : (event.message ?? existing?.message)
+        let resolvedDisplayName = event.displayAgentName ?? existing?.displayAgentName
+        let resolvedStamp = event.stamp > 0 ? event.stamp : (existing?.stamp ?? 0)
 
         let transitionID: UInt64
         if existing?.state != event.state {
@@ -90,7 +124,13 @@ final class AgentMonitor {
             pid: resolvedPID,
             updatedAt: now,
             expiresAt: expiresAt,
-            transitionID: transitionID
+            transitionID: transitionID,
+            space: resolvedSpace,
+            tab: resolvedTab,
+            message: resolvedMessage,
+            source: event.source,
+            stamp: resolvedStamp,
+            displayAgentName: resolvedDisplayName
         )
 
         sessions[key] = session
@@ -101,6 +141,7 @@ final class AgentMonitor {
         }
 
         _scheduleNextExpiration(referenceNow: now)
+        _emitAlertIfNeeded(previous: existing, current: session)
         Self._logger.debug("Agent event: \(key, privacy: .public) -> \(event.state.rawValue, privacy: .public)")
     }
 
@@ -131,6 +172,7 @@ final class AgentMonitor {
         sessions.removeAll()
         _expirationTask?.cancel()
         _expirationTask = nil
+        onAlertEvent?(.clearAll)
     }
 
     /// Active sessions ordered by priority descending, then most recently updated.
@@ -150,9 +192,30 @@ final class AgentMonitor {
         activeSessions.first
     }
 
-    private func _removeSession(key: String) {
-        sessions.removeValue(forKey: key)
+    private func _removeSession(key: String, stamp: Double = 0) {
+        let removed = sessions.removeValue(forKey: key)
         _cancelPIDWatcher(for: key)
+        if removed != nil {
+            onAlertEvent?(.clear(terminal: key, stamp: stamp))
+        }
+    }
+
+    private func _emitAlertIfNeeded(previous: AgentSession?, current: AgentSession) {
+        switch current.state {
+        case .running:
+            if previous?.state != .running {
+                onAlertEvent?(.clear(terminal: current.id, stamp: current.stamp))
+            }
+        case .clear:
+            onAlertEvent?(.clear(terminal: current.id, stamp: current.stamp))
+        case .attention, .error, .done:
+            let changedState = previous?.state != current.state
+            let updatedMessage = current.message != nil && previous?.message != current.message
+            let updatedLabel = current.label != nil && previous?.label != current.label
+            if changedState || updatedMessage || updatedLabel, let alert = current.toAlert() {
+                onAlertEvent?(.post(alert, stamp: current.stamp))
+            }
+        }
     }
 
     private func _watchProcessExit(pid: Int32, sessionKey: String) {

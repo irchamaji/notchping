@@ -1,17 +1,27 @@
 import AppKit
+import Observation
 import SwiftUI
+import UniformTypeIdentifiers
+
+@Observable
+final class SettingsRouter {
+    var selectedPane: SettingsView.SettingsPane = .overview
+}
 
 /// Sidebar-driven native macOS Settings window organized into Overview, Modules (Ping, AI Agents),
 /// and App preferences (Appearance, Updates), with live per-state notch previews.
 struct SettingsView: View {
     let monitor: PingMonitor
     let agentMonitor: AgentMonitor
+    let herdrMonitor: HerdrMonitor
     let batteryMonitor: BatteryMonitor
     let hookInstaller: AgentHookInstaller
+    let soundPlayer: AlertSoundPlayer
     @Bindable var settings: AppSettings
     @Bindable var updater: UpdateController
+    @Bindable var router: SettingsRouter
+    let onPreviewAlert: (Bool) -> Void
 
-    @State private var _selectedPane: SettingsPane = .overview
     @State private var _previewResetTask: Task<Void, Never>?
 
     enum SettingsPane: String, Hashable, Identifiable {
@@ -78,12 +88,23 @@ struct SettingsView: View {
             if isEnabled {
                 try? hookInstaller.ensureHelperScriptsInstalled()
                 agentMonitor.start()
+                if settings.herdrMonitorEnabled {
+                    herdrMonitor.start()
+                }
             } else {
+                herdrMonitor.stop()
                 agentMonitor.stop()
                 if let active = settings.previewState,
                    [.agentRunning, .agentApproval, .agentDone, .agentError].contains(active) {
                     settings.clearPreview()
                 }
+            }
+        }
+        .onChange(of: settings.herdrMonitorEnabled) { _, isEnabled in
+            if isEnabled && settings.aiAgentsEnabled {
+                herdrMonitor.start()
+            } else {
+                herdrMonitor.stop()
             }
         }
         .onChange(of: settings.batteryEnabled) { _, isEnabled in
@@ -120,7 +141,7 @@ struct SettingsView: View {
 
     private var _sidebar: some View {
         VStack(spacing: 0) {
-            List(selection: $_selectedPane) {
+            List(selection: $router.selectedPane) {
                 _sidebarRow(.overview)
 
                 Section("Modules") {
@@ -168,9 +189,9 @@ struct SettingsView: View {
     private var _detailHeader: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(_selectedPane.title)
+                Text(router.selectedPane.title)
                     .font(.headline)
-                Text(_selectedPane.subtitle)
+                Text(router.selectedPane.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -236,7 +257,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var _detailPane: some View {
-        switch _selectedPane {
+        switch router.selectedPane {
         case .overview:
             _OverviewSettingsPane(
                 monitor: monitor,
@@ -244,7 +265,7 @@ struct SettingsView: View {
                 batteryMonitor: batteryMonitor,
                 settings: settings,
                 pingColor: _pingStatusColor,
-                onSelectPane: { _selectedPane = $0 }
+                onSelectPane: { router.selectedPane = $0 }
             )
 
         case .ping:
@@ -257,8 +278,11 @@ struct SettingsView: View {
         case .aiAgents:
             AgentSettingsView(
                 agentMonitor: agentMonitor,
+                herdrMonitor: herdrMonitor,
                 hookInstaller: hookInstaller,
-                settings: settings
+                soundPlayer: soundPlayer,
+                settings: settings,
+                onPreviewAlert: onPreviewAlert
             )
 
         case .battery:
@@ -407,6 +431,8 @@ private struct _OverviewSettingsPane: View {
     let pingColor: Color
     let onSelectPane: (SettingsView.SettingsPane) -> Void
 
+    @State private var _draggingKind: NotchSignalKind?
+
     var body: some View {
         Form {
             Section("Live Signals") {
@@ -477,27 +503,43 @@ private struct _OverviewSettingsPane: View {
             }
 
             Section {
-                _priorityRow(rank: 1, state: .pingAlert, title: "Ping Alert (RTO / >120 ms)")
-                _priorityRow(rank: 2, state: .batteryCritical, title: "Critical Battery (≤10%)")
-                _priorityRow(rank: 2, state: .batteryNotChargingCritical, title: "Not Charging (10m)")
-                _priorityRow(rank: 3, state: .agentApproval, title: "AI Needs Approval")
-                _priorityRow(rank: 3, state: .agentError, title: "AI Error")
-                _priorityRow(rank: 4, state: .batteryLow, title: "Low Battery (≤20%)")
-                _priorityRow(rank: 4, state: .batteryNotCharging, title: "Not Charging (5m)")
-                _priorityRow(rank: 5, state: .agentRunning, title: "AI Running")
-                _priorityRow(rank: 6, state: .pingModerate, title: "Ping Moderate (50–120 ms)")
-                _priorityRow(rank: 7, state: .agentDone, title: "AI Done")
-                _priorityRow(rank: 8, state: .batteryPluggedIn, title: "Charger Connected")
-                _priorityRow(rank: 8, state: .batteryMilestone, title: "Battery Milestone (+5%)")
-                _priorityRow(rank: 9, state: .pingGood, title: "Ping Healthy (<50 ms)")
+                ForEach(Array(settings.signalPriorityOrder.enumerated()), id: \.element.id) { index, kind in
+                    _priorityRow(rank: index + 1, kind: kind)
+                        .opacity(_draggingKind == kind ? 0.45 : 1.0)
+                        .onDrag {
+                            _draggingKind = kind
+                            return NSItemProvider(object: kind.rawValue as NSString)
+                        }
+                        .onDrop(
+                            of: [.text],
+                            delegate: _PriorityRowDropDelegate(
+                                targetKind: kind,
+                                draggingKind: $_draggingKind,
+                                settings: settings
+                            )
+                        )
+                }
             } header: {
-                HStack {
+                HStack(spacing: 8) {
                     Text("Notch Priority Queue")
                     Spacer()
-                    Text("Click Preview to test live")
+                    Text("Drag to reorder · Toggle Queue")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !settings.isDefaultPriorityQueue {
+                        Button("Reset") {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                settings.resetPriorityQueueSettings()
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
                 }
+            } footer: {
+                Text("Signals with Queue enabled wait in line if a higher-priority signal is active, then play automatically once it clears.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -544,24 +586,67 @@ private struct _OverviewSettingsPane: View {
 
     private func _priorityRow(
         rank: Int,
-        state: NotchPreviewState,
-        title: String
+        kind: NotchSignalKind
     ) -> some View {
+        let state = kind.previewState
         let isActive = settings.previewState == state
+        let isQueued = settings.queuedSignalKinds.contains(kind)
         return HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 12)
+
             Text("\(rank).")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 16, alignment: .leading)
+                .frame(width: 18, alignment: .leading)
+
             Circle()
                 .fill(state.color.swiftUIColor)
                 .frame(width: 7, height: 7)
-            Text(title)
+
+            Text(kind.title)
                 .font(.callout)
+                .lineLimit(1)
+
             Spacer(minLength: 6)
+
             Text(state.patternLabel)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Button {
+                settings.toggleQueueEnabled(for: kind)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: isQueued ? "tray.and.arrow.down.fill" : "tray")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("Queue")
+                        .font(.caption2.weight(isQueued ? .semibold : .regular))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    isQueued ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(
+                            isQueued ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.10),
+                            lineWidth: 0.5
+                        )
+                }
+                .foregroundStyle(isQueued ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(
+                isQueued
+                    ? "Queued if blocked by higher priority (click to disable)"
+                    : "Not queued when blocked (click to enable queueing)"
+            )
 
             Button {
                 settings.togglePreview(state)
@@ -573,8 +658,31 @@ private struct _OverviewSettingsPane: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .tint(isActive ? state.color.swiftUIColor : nil)
-            .help((isActive && !state.isOneShot) ? "Stop preview" : "Preview \(title)")
+            .help((isActive && !state.isOneShot) ? "Stop preview" : "Preview \(kind.title)")
         }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct _PriorityRowDropDelegate: DropDelegate {
+    let targetKind: NotchSignalKind
+    @Binding var draggingKind: NotchSignalKind?
+    let settings: AppSettings
+
+    func dropEntered(info: DropInfo) {
+        guard let dragged = draggingKind, dragged != targetKind else { return }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            settings.moveSignalPriority(dragged: dragged, to: targetKind)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingKind = nil
+        return true
     }
 }
 

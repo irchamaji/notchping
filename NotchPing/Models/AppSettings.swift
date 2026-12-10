@@ -10,12 +10,30 @@ final class AppSettings {
     nonisolated static let DEFAULT_GLOW_INTENSITY: Double = 1.0
     nonisolated static let GLOW_INTENSITY_RANGE: ClosedRange<Double> = 0.0...2.5
 
+    nonisolated static let ALERT_DURATION_OPTIONS: [Int] = [3, 6, 12, 20, 30, 60]
+    nonisolated static let DEFAULT_BLOCKED_ALERT_SECONDS: Int = 12
+    nonisolated static let DEFAULT_DONE_ALERT_SECONDS: Int = 6
+    nonisolated static let DEFAULT_BLOCKED_SOUND: String = "Submarine"
+    nonisolated static let DEFAULT_DONE_SOUND: String = "Glass"
+    nonisolated static let DEFAULT_ALERT_VOLUME: Double = 0.7
+
     private static let SHOW_MENU_BAR_ICON_KEY = "notchping.showMenuBarIcon"
     private static let STROKE_WIDTH_KEY = "notchping.strokeWidth"
     private static let GLOW_INTENSITY_KEY = "notchping.glowIntensity"
     private static let AI_AGENTS_ENABLED_KEY = "notchping.aiAgentsEnabled"
     private static let BATTERY_ENABLED_KEY = "notchping.batteryEnabled"
     private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
+    private static let AGENT_ALERTS_ENABLED_KEY = "notchping.agentAlertsEnabled"
+    private static let SHOW_BLOCKED_ALERTS_KEY = "notchping.showBlockedAlerts"
+    private static let SHOW_DONE_ALERTS_KEY = "notchping.showDoneAlerts"
+    private static let BLOCKED_ALERT_SECONDS_KEY = "notchping.blockedAlertSeconds"
+    private static let DONE_ALERT_SECONDS_KEY = "notchping.doneAlertSeconds"
+    private static let BLOCKED_ALERT_SOUND_KEY = "notchping.blockedAlertSound"
+    private static let DONE_ALERT_SOUND_KEY = "notchping.doneAlertSound"
+    private static let ALERT_SOUND_VOLUME_KEY = "notchping.alertSoundVolume"
+    private static let ALERT_SOUNDS_MUTED_KEY = "notchping.alertSoundsMuted"
+    private static let HERDR_MONITOR_ENABLED_KEY = "notchping.herdrMonitorEnabled"
+    private static let LIQUID_GLASS_ALERTS_KEY = "notchping.liquidGlassAlertsEnabled"
     private static let SIGNAL_PRIORITY_ORDER_KEY = "notchping.signalPriorityOrder"
     private static let QUEUED_SIGNAL_KINDS_KEY = "notchping.queuedSignalKinds"
 
@@ -73,6 +91,80 @@ final class AppSettings {
     var isDefaultPriorityQueue: Bool {
         signalPriorityOrder == NotchSignalKind.defaultOrder
             && queuedSignalKinds == NotchSignalKind.defaultQueuedKinds
+    }
+
+    /// Shows expanding notch alert panels for AI agent blocked/error/done events.
+    var agentAlertsEnabled: Bool {
+        didSet {
+            _defaults.set(agentAlertsEnabled, forKey: Self.AGENT_ALERTS_ENABLED_KEY)
+        }
+    }
+
+    var showBlockedAlerts: Bool {
+        didSet {
+            _defaults.set(showBlockedAlerts, forKey: Self.SHOW_BLOCKED_ALERTS_KEY)
+        }
+    }
+
+    var showDoneAlerts: Bool {
+        didSet {
+            _defaults.set(showDoneAlerts, forKey: Self.SHOW_DONE_ALERTS_KEY)
+        }
+    }
+
+    var blockedAlertSeconds: Int {
+        didSet {
+            _defaults.set(blockedAlertSeconds, forKey: Self.BLOCKED_ALERT_SECONDS_KEY)
+        }
+    }
+
+    var doneAlertSeconds: Int {
+        didSet {
+            _defaults.set(doneAlertSeconds, forKey: Self.DONE_ALERT_SECONDS_KEY)
+        }
+    }
+
+    var blockedAlertSound: String {
+        didSet {
+            _defaults.set(blockedAlertSound, forKey: Self.BLOCKED_ALERT_SOUND_KEY)
+        }
+    }
+
+    var doneAlertSound: String {
+        didSet {
+            _defaults.set(doneAlertSound, forKey: Self.DONE_ALERT_SOUND_KEY)
+        }
+    }
+
+    var alertSoundVolume: Double {
+        didSet {
+            let clamped = Self.clamp(alertSoundVolume, to: 0.0...1.0)
+            if clamped != alertSoundVolume {
+                alertSoundVolume = clamped
+                return
+            }
+            _defaults.set(clamped, forKey: Self.ALERT_SOUND_VOLUME_KEY)
+        }
+    }
+
+    var alertSoundsMuted: Bool {
+        didSet {
+            _defaults.set(alertSoundsMuted, forKey: Self.ALERT_SOUNDS_MUTED_KEY)
+        }
+    }
+
+    /// Directly monitors Herdr terminals via `hc events` without requiring a Herdr mod.
+    var herdrMonitorEnabled: Bool {
+        didSet {
+            _defaults.set(herdrMonitorEnabled, forKey: Self.HERDR_MONITOR_ENABLED_KEY)
+        }
+    }
+
+    /// Applies subtle Liquid Glass accents on macOS 26+ inside expanding notch alerts.
+    var liquidGlassAlertsEnabled: Bool {
+        didSet {
+            _defaults.set(liquidGlassAlertsEnabled, forKey: Self.LIQUID_GLASS_ALERTS_KEY)
+        }
     }
 
     var strokeWidth: Double {
@@ -154,6 +246,43 @@ final class AppSettings {
             )
         }
 
+        self.agentAlertsEnabled = defaults.object(forKey: Self.AGENT_ALERTS_ENABLED_KEY) == nil
+            ? true
+            : defaults.bool(forKey: Self.AGENT_ALERTS_ENABLED_KEY)
+        self.showBlockedAlerts = defaults.object(forKey: Self.SHOW_BLOCKED_ALERTS_KEY) == nil
+            ? true
+            : defaults.bool(forKey: Self.SHOW_BLOCKED_ALERTS_KEY)
+        self.showDoneAlerts = defaults.object(forKey: Self.SHOW_DONE_ALERTS_KEY) == nil
+            ? true
+            : defaults.bool(forKey: Self.SHOW_DONE_ALERTS_KEY)
+
+        let rawBlockedSec = defaults.object(forKey: Self.BLOCKED_ALERT_SECONDS_KEY) == nil
+            ? Self.DEFAULT_BLOCKED_ALERT_SECONDS
+            : defaults.integer(forKey: Self.BLOCKED_ALERT_SECONDS_KEY)
+        self.blockedAlertSeconds = max(1, rawBlockedSec)
+
+        let rawDoneSec = defaults.object(forKey: Self.DONE_ALERT_SECONDS_KEY) == nil
+            ? Self.DEFAULT_DONE_ALERT_SECONDS
+            : defaults.integer(forKey: Self.DONE_ALERT_SECONDS_KEY)
+        self.doneAlertSeconds = max(1, rawDoneSec)
+
+        self.blockedAlertSound = defaults.string(forKey: Self.BLOCKED_ALERT_SOUND_KEY)
+            ?? Self.DEFAULT_BLOCKED_SOUND
+        self.doneAlertSound = defaults.string(forKey: Self.DONE_ALERT_SOUND_KEY)
+            ?? Self.DEFAULT_DONE_SOUND
+        self.alertSoundVolume = defaults.object(forKey: Self.ALERT_SOUND_VOLUME_KEY) == nil
+            ? Self.DEFAULT_ALERT_VOLUME
+            : Self.clamp(defaults.double(forKey: Self.ALERT_SOUND_VOLUME_KEY), to: 0.0...1.0)
+        self.alertSoundsMuted = defaults.object(forKey: Self.ALERT_SOUNDS_MUTED_KEY) == nil
+            ? false
+            : defaults.bool(forKey: Self.ALERT_SOUNDS_MUTED_KEY)
+        self.herdrMonitorEnabled = defaults.object(forKey: Self.HERDR_MONITOR_ENABLED_KEY) == nil
+            ? true
+            : defaults.bool(forKey: Self.HERDR_MONITOR_ENABLED_KEY)
+        self.liquidGlassAlertsEnabled = defaults.object(forKey: Self.LIQUID_GLASS_ALERTS_KEY) == nil
+            ? true
+            : defaults.bool(forKey: Self.LIQUID_GLASS_ALERTS_KEY)
+
         if let rawOrder = defaults.stringArray(forKey: Self.SIGNAL_PRIORITY_ORDER_KEY) {
             let decoded = rawOrder.compactMap(NotchSignalKind.init(rawValue:))
             self.signalPriorityOrder = NotchPriorityConfig.normalizedOrder(decoded)
@@ -166,6 +295,16 @@ final class AppSettings {
         } else {
             self.queuedSignalKinds = NotchSignalKind.defaultQueuedKinds
         }
+    }
+
+    func showsAlert(_ alert: AgentAlert) -> Bool {
+        guard aiAgentsEnabled, agentAlertsEnabled else { return false }
+        if alert.preview { return true }
+        return alert.blocked ? showBlockedAlerts : showDoneAlerts
+    }
+
+    func alertDuration(for alert: AgentAlert) -> Double {
+        Double(alert.blocked ? blockedAlertSeconds : doneAlertSeconds)
     }
 
     func resetAppearance() {
