@@ -1,16 +1,16 @@
 import SwiftUI
 
 /// Explicit priority tiers inside the unified notch compositor:
-/// Ping Alert > Battery Critical > AI Approval/Error > Battery Warning > AI Running > Ping Moderate > AI Done > Battery Charging > Ping Good.
+/// Ping Alert > Battery Critical > AI Approval/Error > Battery Warning > Battery Charging > AI Running > Ping Moderate > AI Done > Ping Good.
 nonisolated enum NotchSignalPriority {
     static let PING_ALERT = 100
     static let BATTERY_CRITICAL = 90
     static let AGENT_ATTENTION = 85
     static let BATTERY_WARNING = 75
+    static let BATTERY_CHARGING = 72
     static let AGENT_RUNNING = 70
     static let PING_MODERATE = 50
     static let AGENT_DONE = 35
-    static let BATTERY_CHARGING = 30
     static let PING_GOOD = 20
     static let PING_CONNECTING = 10
     static let IDLE = 0
@@ -583,18 +583,50 @@ nonisolated enum NotchSignalCompositor {
         agentSessions: [AgentSession],
         batterySignal: BatterySignalState = .none,
         batteryMilestonePercentage: Int? = nil,
+        priorityConfig: NotchPriorityConfig = .default,
         previewState: NotchPreviewState? = nil,
         previewToken: UInt64 = 0,
         now: Date = .now
     ) -> NotchResolvedSignal {
+        resolveWithCandidates(
+            pingStatus: pingStatus,
+            pingCategoryChangedAt: pingCategoryChangedAt,
+            pingTransitionToken: pingTransitionToken,
+            agentSessions: agentSessions,
+            batterySignal: batterySignal,
+            batteryMilestonePercentage: batteryMilestonePercentage,
+            priorityConfig: priorityConfig,
+            previewState: previewState,
+            previewToken: previewToken,
+            now: now
+        ).winner
+    }
+
+    /// Resolves both the winning signal and all active live candidates so `NotchSignalQueueEngine`
+    /// can enqueue preempted queue-enabled pulses.
+    static func resolveWithCandidates(
+        pingStatus: PingStatus,
+        pingCategoryChangedAt: Date,
+        pingTransitionToken: UInt64,
+        agentSessions: [AgentSession],
+        batterySignal: BatterySignalState = .none,
+        batteryMilestonePercentage: Int? = nil,
+        priorityConfig: NotchPriorityConfig = .default,
+        previewState: NotchPreviewState? = nil,
+        previewToken: UInt64 = 0,
+        now: Date = .now
+    ) -> (winner: NotchResolvedSignal, candidates: [NotchResolvedSignal]) {
         if let previewState {
-            return previewState.resolvedSignal(token: previewToken)
+            let preview = previewState.resolvedSignal(token: previewToken)
+            return (preview, [preview])
         }
         let activeAgents = agentSessions
             .filter { $0.state != .clear && $0.expiresAt > now }
             .sorted { lhs, rhs in
-                if lhs.state.signalPriority != rhs.state.signalPriority {
-                    return lhs.state.signalPriority > rhs.state.signalPriority
+                let lp = _agentPriority(for: lhs.state, config: priorityConfig)
+                let rp = _agentPriority(for: rhs.state, config: priorityConfig)
+                if lp != rp {
+                    return lp > rp
                 }
                 return lhs.updatedAt > rhs.updatedAt
             }
@@ -603,10 +635,15 @@ nonisolated enum NotchSignalCompositor {
             status: pingStatus,
             categoryChangedAt: pingCategoryChangedAt,
             transitionToken: pingTransitionToken,
+            config: priorityConfig,
             now: now
         )
-        let agentCandidate = activeAgents.first.map { _agentCandidate(for: $0) }
-        let batteryCandidate = _batteryCandidate(for: batterySignal)
+        let agentCandidate = activeAgents.first.map { _agentCandidate(for: $0, config: priorityConfig) }
+        let batteryCandidate = _batteryCandidate(for: batterySignal, config: priorityConfig)
+
+        var rawCandidates: [_Candidate] = [pingCandidate]
+        if let agentCandidate { rawCandidates.append(agentCandidate) }
+        if let batteryCandidate { rawCandidates.append(batteryCandidate) }
 
         var winner = pingCandidate
         if let agentCandidate, agentCandidate.priority > winner.priority {
@@ -616,29 +653,32 @@ nonisolated enum NotchSignalCompositor {
             winner = batteryCandidate
         }
 
-        let pillItems = _buildPillItems(
-            winnerSourceKey: winner.sourceKey,
-            pingStatus: pingStatus,
-            activeAgents: activeAgents,
-            batterySignal: batterySignal,
-            batteryMilestonePercentage: batteryMilestonePercentage
-        )
+        func makeResolved(_ candidate: _Candidate) -> NotchResolvedSignal {
+            let pillItems = _buildPillItems(
+                winnerSourceKey: candidate.sourceKey,
+                pingStatus: pingStatus,
+                activeAgents: activeAgents,
+                batterySignal: batterySignal,
+                batteryMilestonePercentage: batteryMilestonePercentage
+            )
+            return NotchResolvedSignal(
+                priority: candidate.priority,
+                identity: NotchVisualIdentity(
+                    sourceKey: candidate.sourceKey,
+                    color: candidate.color,
+                    behavior: candidate.behavior,
+                    transitionToken: candidate.transitionToken
+                ),
+                color: candidate.color,
+                behavior: candidate.behavior,
+                pillItems: pillItems,
+                showsStrokeOnHover: candidate.behavior != .hidden
+            )
+        }
 
-        let showsStrokeOnHover = winner.behavior != .hidden
-
-        return NotchResolvedSignal(
-            priority: winner.priority,
-            identity: NotchVisualIdentity(
-                sourceKey: winner.sourceKey,
-                color: winner.color,
-                behavior: winner.behavior,
-                transitionToken: winner.transitionToken
-            ),
-            color: winner.color,
-            behavior: winner.behavior,
-            pillItems: pillItems,
-            showsStrokeOnHover: showsStrokeOnHover
-        )
+        let resolvedWinner = makeResolved(winner)
+        let resolvedCandidates = rawCandidates.map(makeResolved)
+        return (resolvedWinner, resolvedCandidates)
     }
 
     private struct _Candidate {
@@ -649,17 +689,28 @@ nonisolated enum NotchSignalCompositor {
         let transitionToken: UInt64
     }
 
+    private static func _agentPriority(for state: AgentState, config: NotchPriorityConfig) -> Int {
+        switch state {
+        case .attention: config.priority(for: .agentApproval)
+        case .error: config.priority(for: .agentError)
+        case .running: config.priority(for: .agentRunning)
+        case .done: config.priority(for: .agentDone)
+        case .clear: NotchSignalPriority.IDLE
+        }
+    }
+
     private static func _pingCandidate(
         status: PingStatus,
         categoryChangedAt: Date,
         transitionToken: UInt64,
+        config: NotchPriorityConfig,
         now: Date
     ) -> _Candidate {
         switch status.category {
         case .alert:
             return _Candidate(
                 sourceKey: "ping.alert",
-                priority: NotchSignalPriority.PING_ALERT,
+                priority: config.priority(for: .pingAlert),
                 color: .red,
                 behavior: .pulse(periodSeconds: PingCategory.alert.pulsePeriodSeconds, isUrgent: true),
                 transitionToken: transitionToken
@@ -667,7 +718,7 @@ nonisolated enum NotchSignalCompositor {
         case .moderate:
             return _Candidate(
                 sourceKey: "ping.moderate",
-                priority: NotchSignalPriority.PING_MODERATE,
+                priority: config.priority(for: .pingModerate),
                 color: .yellow,
                 behavior: .pulse(periodSeconds: PingCategory.moderate.pulsePeriodSeconds, isUrgent: false),
                 transitionToken: transitionToken
@@ -682,7 +733,7 @@ nonisolated enum NotchSignalCompositor {
                 : .silentHoverable
             return _Candidate(
                 sourceKey: "ping.good",
-                priority: NotchSignalPriority.PING_GOOD,
+                priority: config.priority(for: .pingGood),
                 color: .green,
                 behavior: behavior,
                 transitionToken: transitionToken
@@ -706,12 +757,12 @@ nonisolated enum NotchSignalCompositor {
         }
     }
 
-    private static func _agentCandidate(for session: AgentSession) -> _Candidate {
+    private static func _agentCandidate(for session: AgentSession, config: NotchPriorityConfig) -> _Candidate {
         switch session.state {
         case .attention:
             return _Candidate(
                 sourceKey: "agent.attention",
-                priority: NotchSignalPriority.AGENT_ATTENTION,
+                priority: config.priority(for: .agentApproval),
                 color: .amber,
                 behavior: .pulse(periodSeconds: 1.75, isUrgent: true, pulseCount: 2),
                 transitionToken: 0
@@ -719,7 +770,7 @@ nonisolated enum NotchSignalCompositor {
         case .error:
             return _Candidate(
                 sourceKey: "agent.error",
-                priority: NotchSignalPriority.AGENT_ATTENTION,
+                priority: config.priority(for: .agentError),
                 color: .red,
                 behavior: .pulse(periodSeconds: 1.75, isUrgent: true, pulseCount: 2),
                 transitionToken: 0
@@ -727,7 +778,7 @@ nonisolated enum NotchSignalCompositor {
         case .running:
             return _Candidate(
                 sourceKey: "agent.running",
-                priority: NotchSignalPriority.AGENT_RUNNING,
+                priority: config.priority(for: .agentRunning),
                 color: .cyan,
                 behavior: .pulse(periodSeconds: 2.5, isUrgent: false, pulseCount: 1),
                 transitionToken: 0
@@ -735,7 +786,7 @@ nonisolated enum NotchSignalCompositor {
         case .done:
             return _Candidate(
                 sourceKey: "agent.done",
-                priority: NotchSignalPriority.AGENT_DONE,
+                priority: config.priority(for: .agentDone),
                 color: .green,
                 behavior: .sweepThenFade(holdSeconds: 0.7, fadeOutSeconds: 2.2, pulseCount: 2),
                 transitionToken: session.transitionID
@@ -751,14 +802,14 @@ nonisolated enum NotchSignalCompositor {
         }
     }
 
-    private static func _batteryCandidate(for state: BatterySignalState) -> _Candidate? {
+    private static func _batteryCandidate(for state: BatterySignalState, config: NotchPriorityConfig) -> _Candidate? {
         switch state {
         case .none:
             return nil
         case .chargingStarted(_, let token, _):
             return _Candidate(
                 sourceKey: "battery.charging.started",
-                priority: NotchSignalPriority.BATTERY_CHARGING,
+                priority: config.priority(for: .batteryPluggedIn),
                 color: .green,
                 behavior: .sweepThenFade(
                     holdSeconds: 0.5,
@@ -773,7 +824,7 @@ nonisolated enum NotchSignalCompositor {
         case .chargingMilestone(_, let token, _):
             return _Candidate(
                 sourceKey: "battery.charging.milestone",
-                priority: NotchSignalPriority.BATTERY_CHARGING,
+                priority: config.priority(for: .batteryMilestone),
                 color: .green,
                 behavior: .sweepThenFade(
                     holdSeconds: 0.5,
@@ -788,7 +839,7 @@ nonisolated enum NotchSignalCompositor {
         case .lowBattery(_, let isCritical):
             return _Candidate(
                 sourceKey: isCritical ? "battery.low.critical" : "battery.low.warning",
-                priority: isCritical ? NotchSignalPriority.BATTERY_CRITICAL : NotchSignalPriority.BATTERY_WARNING,
+                priority: config.priority(for: isCritical ? .batteryCritical : .batteryLow),
                 color: isCritical ? .red : .amber,
                 behavior: .glowPulse(periodSeconds: isCritical ? 1.8 : 2.8, isUrgent: isCritical),
                 transitionToken: 0
@@ -796,7 +847,7 @@ nonisolated enum NotchSignalCompositor {
         case .chargingStalled(_, _, let isCritical):
             return _Candidate(
                 sourceKey: isCritical ? "battery.stalled.critical" : "battery.stalled.warning",
-                priority: isCritical ? NotchSignalPriority.BATTERY_CRITICAL : NotchSignalPriority.BATTERY_WARNING,
+                priority: config.priority(for: isCritical ? .batteryNotChargingCritical : .batteryNotCharging),
                 color: isCritical ? .red : .amber,
                 behavior: .glowPulse(periodSeconds: isCritical ? 1.8 : 2.8, isUrgent: isCritical),
                 transitionToken: 0

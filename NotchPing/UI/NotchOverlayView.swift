@@ -18,6 +18,7 @@ struct NotchOverlayView: View {
     @State private var _signalOpacity: Double = 0.0
     @State private var _hoverStrokeOpacity: Double = 0.0
     @State private var _previewStrokeOpacity: Double = 0.0
+    @State private var _signalQueue = NotchSignalQueueCoordinator()
     @State private var _renderedIdentity: NotchVisualIdentity = NotchVisualIdentity(
         sourceKey: "ping.connecting",
         color: .neutral,
@@ -31,17 +32,34 @@ struct NotchOverlayView: View {
     @State private var _isTransitioning = false
     @State private var _suppressBeatsAfterDate: Date?
 
-    private var _resolvedSignal: NotchResolvedSignal {
-        NotchSignalCompositor.resolve(
+    private struct _LiveSnapshot: Equatable {
+        let winner: NotchResolvedSignal
+        let candidates: [NotchResolvedSignal]
+        let config: NotchPriorityConfig
+    }
+
+    private var _liveSnapshot: _LiveSnapshot {
+        let config = settings.priorityConfig
+        let result = NotchSignalCompositor.resolveWithCandidates(
             pingStatus: monitor.status,
             pingCategoryChangedAt: monitor.categoryChangedAt,
             pingTransitionToken: monitor.categoryTransitionToken,
             agentSessions: settings.aiAgentsEnabled ? agentMonitor.activeSessions : [],
             batterySignal: settings.batteryEnabled ? batteryMonitor.signalState : .none,
             batteryMilestonePercentage: settings.batteryEnabled ? batteryMonitor.activeMilestonePercentage : nil,
+            priorityConfig: config,
             previewState: settings.previewState,
             previewToken: settings.previewToken
         )
+        return _LiveSnapshot(winner: result.winner, candidates: result.candidates, config: config)
+    }
+
+    private var _resolvedSignal: NotchResolvedSignal {
+        let live = _liveSnapshot
+        if settings.previewState != nil {
+            return live.winner
+        }
+        return _signalQueue.effectiveSignal ?? live.winner
     }
 
     private func _shouldShowPill(for signal: NotchResolvedSignal) -> Bool {
@@ -110,7 +128,10 @@ struct NotchOverlayView: View {
     }
 
     var body: some View {
-        let resolvedSignal = _resolvedSignal
+        let liveSnapshot = _liveSnapshot
+        let resolvedSignal = settings.previewState != nil
+            ? liveSnapshot.winner
+            : (_signalQueue.effectiveSignal ?? liveSnapshot.winner)
         let strokeStyle = _strokeStyle
         let shape = _notchShape(for: strokeStyle)
         let activeBehavior = _renderedIdentity.behavior
@@ -337,6 +358,22 @@ struct NotchOverlayView: View {
         }
         .frame(width: geometry.panelFrame.width, height: geometry.panelFrame.height, alignment: .top)
         .allowsHitTesting(false)
+        .onAppear {
+            guard settings.previewState == nil else { return }
+            _signalQueue.sync(
+                liveWinner: liveSnapshot.winner,
+                liveCandidates: liveSnapshot.candidates,
+                config: liveSnapshot.config
+            )
+        }
+        .onChange(of: liveSnapshot) { _, next in
+            guard settings.previewState == nil else { return }
+            _signalQueue.sync(
+                liveWinner: next.winner,
+                liveCandidates: next.candidates,
+                config: next.config
+            )
+        }
         .task(id: resolvedSignal.identity) {
             await _handleSignalTransition(resolvedSignal.identity)
         }

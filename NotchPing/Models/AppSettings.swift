@@ -16,6 +16,8 @@ final class AppSettings {
     private static let AI_AGENTS_ENABLED_KEY = "notchping.aiAgentsEnabled"
     private static let BATTERY_ENABLED_KEY = "notchping.batteryEnabled"
     private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
+    private static let SIGNAL_PRIORITY_ORDER_KEY = "notchping.signalPriorityOrder"
+    private static let QUEUED_SIGNAL_KINDS_KEY = "notchping.queuedSignalKinds"
 
     private let _defaults: UserDefaults
 
@@ -42,6 +44,35 @@ final class AppSettings {
         didSet {
             _defaults.set(autoShowAlertPill, forKey: Self.AUTO_SHOW_ALERT_PILL_KEY)
         }
+    }
+
+    /// User-ordered priority list (highest to lowest) for all notch signals.
+    var signalPriorityOrder: [NotchSignalKind] {
+        didSet {
+            let normalized = NotchPriorityConfig.normalizedOrder(signalPriorityOrder)
+            if normalized != signalPriorityOrder {
+                signalPriorityOrder = normalized
+                return
+            }
+            _defaults.set(normalized.map(\.rawValue), forKey: Self.SIGNAL_PRIORITY_ORDER_KEY)
+        }
+    }
+
+    /// Set of signal kinds allowed to enter the queue when preempted by a higher-priority signal.
+    var queuedSignalKinds: Set<NotchSignalKind> {
+        didSet {
+            let sortedRaw = queuedSignalKinds.map(\.rawValue).sorted()
+            _defaults.set(sortedRaw, forKey: Self.QUEUED_SIGNAL_KINDS_KEY)
+        }
+    }
+
+    var priorityConfig: NotchPriorityConfig {
+        NotchPriorityConfig(order: signalPriorityOrder, queuedKinds: queuedSignalKinds)
+    }
+
+    var isDefaultPriorityQueue: Bool {
+        signalPriorityOrder == NotchSignalKind.defaultOrder
+            && queuedSignalKinds == NotchSignalKind.defaultQueuedKinds
     }
 
     var strokeWidth: Double {
@@ -122,11 +153,51 @@ final class AppSettings {
                 to: Self.GLOW_INTENSITY_RANGE
             )
         }
+
+        if let rawOrder = defaults.stringArray(forKey: Self.SIGNAL_PRIORITY_ORDER_KEY) {
+            let decoded = rawOrder.compactMap(NotchSignalKind.init(rawValue:))
+            self.signalPriorityOrder = NotchPriorityConfig.normalizedOrder(decoded)
+        } else {
+            self.signalPriorityOrder = NotchSignalKind.defaultOrder
+        }
+
+        if let rawQueued = defaults.stringArray(forKey: Self.QUEUED_SIGNAL_KINDS_KEY) {
+            self.queuedSignalKinds = Set(rawQueued.compactMap(NotchSignalKind.init(rawValue:)))
+        } else {
+            self.queuedSignalKinds = NotchSignalKind.defaultQueuedKinds
+        }
     }
 
     func resetAppearance() {
         strokeWidth = Self.DEFAULT_STROKE_WIDTH
         glowIntensity = Self.DEFAULT_GLOW_INTENSITY
+    }
+
+    func moveSignalPriority(dragged: NotchSignalKind, to target: NotchSignalKind) {
+        guard dragged != target,
+              let fromIndex = signalPriorityOrder.firstIndex(of: dragged),
+              let toIndex = signalPriorityOrder.firstIndex(of: target) else {
+            return
+        }
+        var updated = signalPriorityOrder
+        let item = updated.remove(at: fromIndex)
+        updated.insert(item, at: toIndex)
+        signalPriorityOrder = updated
+    }
+
+    func toggleQueueEnabled(for kind: NotchSignalKind) {
+        var updated = queuedSignalKinds
+        if updated.contains(kind) {
+            updated.remove(kind)
+        } else {
+            updated.insert(kind)
+        }
+        queuedSignalKinds = updated
+    }
+
+    func resetPriorityQueueSettings() {
+        signalPriorityOrder = NotchSignalKind.defaultOrder
+        queuedSignalKinds = NotchSignalKind.defaultQueuedKinds
     }
 
     /// Starts (or replays) a live notch preview for any Ping or AI Agent state.

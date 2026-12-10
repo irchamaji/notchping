@@ -184,12 +184,13 @@ struct NotchSignalCompositorTests {
     func integratesBatterySignalsAndMilestonePill() {
         let now = Date(timeIntervalSince1970: 5_000)
 
-        // 1. Plug-in (3x slow inward) has lower priority than AI Running and emits no battery pill
+        // 1. Plug-in (3x slow inward) beats AI Running and Ping Moderate, and emits no battery pill
+        let running = Self._makeSession(state: .running, updatedAt: now, expiresAt: now.addingTimeInterval(600))
         let plugInResolved = NotchSignalCompositor.resolve(
-            pingStatus: .good(latencyMs: 18),
+            pingStatus: .moderate(latencyMs: 88),
             pingCategoryChangedAt: Date(timeIntervalSince1970: 4_000),
             pingTransitionToken: 1,
-            agentSessions: [],
+            agentSessions: [running],
             batterySignal: .chargingStarted(percentage: 62, token: 9, startedAt: now),
             batteryMilestonePercentage: nil,
             now: now
@@ -198,8 +199,8 @@ struct NotchSignalCompositorTests {
         #expect(plugInResolved.color == .green)
         #expect(plugInResolved.behavior.pulseCount == 3)
         #expect(plugInResolved.behavior.waveDirection == .inward)
-        #expect(plugInResolved.primaryPill.text == "18 ms")
-        #expect(plugInResolved.secondaryPillText == nil)
+        #expect(plugInResolved.primaryPill.text == "Claude · ping")
+        #expect(plugInResolved.secondaryPillText == "88 ms")
 
         // 2. 5% Milestone (5x slow inward) shows ⚡ 75% in hover pill even after burst fades while still at 75%
         let milestoneBurst = NotchSignalCompositor.resolve(
