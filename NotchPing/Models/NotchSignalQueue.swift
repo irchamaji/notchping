@@ -120,22 +120,39 @@ nonisolated enum NotchSignalKind: String, CaseIterable, Identifiable, Codable, H
         }
     }
 
-    /// Maps a compositor `sourceKey` back to its canonical `NotchSignalKind`.
+    /// Amber signals supporting auto-shown notch status labels.
+    static let amberAlertKinds: [NotchSignalKind] = [
+        .agentApproval,
+        .batteryLow,
+        .batteryNotCharging,
+    ]
+
+    /// Red signals supporting auto-shown notch status labels.
+    static let redAlertKinds: [NotchSignalKind] = [
+        .pingAlert,
+        .agentError,
+        .batteryCritical,
+        .batteryNotChargingCritical,
+    ]
+
+    static let defaultAutoShowPillKinds: Set<NotchSignalKind> = Set(amberAlertKinds + redAlertKinds)
+
+    /// Maps a compositor `sourceKey` (live or preview) back to its canonical `NotchSignalKind`.
     static func from(sourceKey: String) -> NotchSignalKind? {
         switch sourceKey {
-        case "ping.alert": .pingAlert
-        case "ping.moderate": .pingModerate
-        case "ping.good": .pingGood
-        case "agent.attention": .agentApproval
-        case "agent.error": .agentError
-        case "agent.running": .agentRunning
-        case "agent.done": .agentDone
-        case "battery.low.critical": .batteryCritical
-        case "battery.stalled.critical": .batteryNotChargingCritical
-        case "battery.low.warning": .batteryLow
-        case "battery.stalled.warning": .batteryNotCharging
-        case "battery.charging.started": .batteryPluggedIn
-        case "battery.charging.milestone": .batteryMilestone
+        case "ping.alert", "preview.ping.alert": .pingAlert
+        case "ping.moderate", "preview.ping.moderate": .pingModerate
+        case "ping.good", "preview.ping.good": .pingGood
+        case "agent.attention", "preview.agent.approval": .agentApproval
+        case "agent.error", "preview.agent.error": .agentError
+        case "agent.running", "preview.agent.running": .agentRunning
+        case "agent.done", "preview.agent.done": .agentDone
+        case "battery.low.critical", "preview.battery.critical": .batteryCritical
+        case "battery.stalled.critical", "preview.battery.stalled.critical": .batteryNotChargingCritical
+        case "battery.low.warning", "preview.battery.low": .batteryLow
+        case "battery.stalled.warning", "preview.battery.stalled.warning": .batteryNotCharging
+        case "battery.charging.started", "preview.battery.plugged": .batteryPluggedIn
+        case "battery.charging.milestone", "preview.battery.milestone": .batteryMilestone
         default: nil
         }
     }

@@ -8,6 +8,7 @@ final class NotchAlertController {
     private static let _logger = Logger(subsystem: "dev.ircham.NotchPing", category: "NotchAlertController")
 
     let model: NotchAlertModel
+    private let _coordinator: NotchSignalCoordinator
     private let _settings: AppSettings
     private let _soundPlayer: AlertSoundPlayer
     private let _fullscreenDetector = FullscreenDetector()
@@ -22,10 +23,12 @@ final class NotchAlertController {
     var canActivateAlert: (AgentAlert) -> Bool = { _ in false }
 
     init(
+        coordinator: NotchSignalCoordinator,
         settings: AppSettings,
         soundPlayer: AlertSoundPlayer,
         model: NotchAlertModel = NotchAlertModel()
     ) {
+        self._coordinator = coordinator
         self._settings = settings
         self._soundPlayer = soundPlayer
         self.model = model
@@ -34,9 +37,11 @@ final class NotchAlertController {
             settings?.alertDuration(for: alert) ?? (alert.blocked ? 12 : 6)
         }
         model.onShow = { [weak self] in
+            self?._coordinator.isExpandingAlertActive = true
             self?._placeAndShowPanel()
         }
         model.onIdle = { [weak self] in
+            self?._coordinator.isExpandingAlertActive = false
             self?._panel?.orderOut(nil)
         }
         model.onSound = { [weak self] alert in
@@ -169,7 +174,11 @@ final class NotchAlertController {
         } else {
             let created = NotchAlertPanel(contentRect: frame)
             let hostingView = ClickHostingView(
-                rootView: NotchAlertView(model: model, settings: _settings)
+                rootView: NotchAlertView(
+                    model: model,
+                    coordinator: _coordinator,
+                    settings: _settings
+                )
             )
             created.contentView = hostingView
             if let player = model.animator as? NotchAlertPlayer {

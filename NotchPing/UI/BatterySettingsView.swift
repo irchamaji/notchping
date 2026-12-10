@@ -48,13 +48,7 @@ struct BatterySettingsView: View {
                     detail: "Red urgent full-stroke glow pulse"
                 )
             }
-
-            Section("Alert Label") {
-                Toggle("Auto-show label below notch on Amber & Red", isOn: $settings.autoShowAlertPill)
-                Text("Automatically reveals the status pill for all Amber and Red alerts (Ping, AI Agents, and Battery) without waiting for hover.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .disabled(!settings.batteryEnabled)
 
             Section("Preview Battery States") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -75,6 +69,7 @@ struct BatterySettingsView: View {
                     }
                 }
             }
+            .disabled(!settings.batteryEnabled)
         }
         .formStyle(.grouped)
     }

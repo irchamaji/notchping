@@ -28,11 +28,17 @@ extension AgentAlert {
 }
 
 /// Concave-shouldered notch silhouette that grows smoothly from the physical hardware notch.
+/// Supports both a closed fill/clip polygon (`closed: true`) and an open symmetric wing-to-wing
+/// contour (`closed: false`) for continuous `trimmedPath` beat/glow pulses.
 nonisolated struct NotchExpandingShape: Shape {
     var width: CGFloat
     var height: CGFloat
     var top: CGFloat
     var bottom: CGFloat
+    var closed: Bool = true
+    var wingLength: CGFloat = 0
+    var outset: CGFloat = 0
+    var topEdgeInset: CGFloat = 0
 
     var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
         get { AnimatablePair(AnimatablePair(width, height), AnimatablePair(top, bottom)) }
@@ -45,18 +51,31 @@ nonisolated struct NotchExpandingShape: Shape {
     }
 
     func path(in frame: CGRect) -> Path {
-        let r = CGRect(x: frame.midX - width / 2, y: frame.minY, width: width, height: height)
-        let left = r.minX + top
-        let right = r.maxX - top
-        let b = min(bottom * 1.28, (r.height - top), (right - left) / 2)
+        let expandedWidth = width + outset * 2
+        let expandedHeight = max(top + 2, height + outset - topEdgeInset)
+        let r = CGRect(
+            x: frame.midX - expandedWidth / 2,
+            y: frame.minY + topEdgeInset,
+            width: expandedWidth,
+            height: expandedHeight
+        )
+        let safeTop = max(0, min(top, (r.height - 2) / 2, r.width / 4))
+        let left = r.minX + safeTop
+        let right = r.maxX - safeTop
+        let b = min((bottom + outset * 0.5) * 1.28, max(2, r.height - safeTop), max(2, (right - left) / 2))
         let k = b * 0.64
 
         var p = Path()
-        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        if wingLength > 0.5 {
+            p.move(to: CGPoint(x: r.minX - wingLength, y: r.minY))
+            p.addLine(to: CGPoint(x: r.minX, y: r.minY))
+        } else {
+            p.move(to: CGPoint(x: r.minX, y: r.minY))
+        }
         p.addCurve(
-            to: CGPoint(x: left, y: r.minY + top),
-            control1: CGPoint(x: r.minX + top * 0.6, y: r.minY),
-            control2: CGPoint(x: left, y: r.minY + top * 0.4)
+            to: CGPoint(x: left, y: r.minY + safeTop),
+            control1: CGPoint(x: r.minX + safeTop * 0.6, y: r.minY),
+            control2: CGPoint(x: left, y: r.minY + safeTop * 0.4)
         )
         p.addLine(to: CGPoint(x: left, y: r.maxY - b))
         p.addCurve(
@@ -70,13 +89,18 @@ nonisolated struct NotchExpandingShape: Shape {
             control1: CGPoint(x: right - b + k, y: r.maxY),
             control2: CGPoint(x: right, y: r.maxY - b + k)
         )
-        p.addLine(to: CGPoint(x: right, y: r.minY + top))
+        p.addLine(to: CGPoint(x: right, y: r.minY + safeTop))
         p.addCurve(
             to: CGPoint(x: r.maxX, y: r.minY),
-            control1: CGPoint(x: right, y: r.minY + top * 0.4),
-            control2: CGPoint(x: r.maxX - top * 0.6, y: r.minY)
+            control1: CGPoint(x: right, y: r.minY + safeTop * 0.4),
+            control2: CGPoint(x: r.maxX - safeTop * 0.6, y: r.minY)
         )
-        p.closeSubpath()
+        if wingLength > 0.5 {
+            p.addLine(to: CGPoint(x: r.maxX + wingLength, y: r.minY))
+        }
+        if closed {
+            p.closeSubpath()
+        }
         return p
     }
 }
@@ -219,14 +243,17 @@ struct AgentAlertIconView: View {
 
 struct NotchAlertView: View {
     let model: NotchAlertModel
+    let coordinator: NotchSignalCoordinator
     @Bindable var settings: AppSettings
 
     @Environment(\.accessibilityReduceMotion) private var _reduceMotion
     @State private var _hovering = false
     @State private var _pressed = false
+    @State private var _previewPulseStart = Date.now
 
     static let width: CGFloat = 390
     static let maxBody: CGFloat = 92
+    private static let overlayHorizontalMargin: CGFloat = 60
     private static let textLeading: CGFloat = 84
     private static let textTrailing: CGFloat = 28
 
@@ -241,11 +268,30 @@ struct NotchAlertView: View {
         let expanded = model.stage == .expanded
         let p = _reduceMotion ? (expanded ? 1.0 : 0.0) : model.progress
         let fade = min(max((p - 0.30) / 0.60, 0), 1)
+        let currentWidth = _mix(notch.width, Self.width, p)
+        let currentHeight = _mix(notch.height, notch.height + _bodyHeight, p)
+        let currentTop = _mix(0, 12, p)
+        let currentBottom = _mix(9, 28, p)
         let shape = NotchExpandingShape(
-            width: _mix(notch.width, Self.width, p),
-            height: _mix(notch.height, notch.height + _bodyHeight, p),
-            top: _mix(0, 12, p),
-            bottom: _mix(9, 28, p)
+            width: currentWidth,
+            height: currentHeight,
+            top: currentTop,
+            bottom: currentBottom
+        )
+        let strokeStyle = NotchStrokeStyle.resolve(
+            strokeWidth: settings.strokeWidth,
+            glowIntensity: settings.glowIntensity
+        )
+        let outlineWing = _mix(NotchGeometry.WING_LENGTH * 0.55, 18, p)
+        let outlineShape = NotchExpandingShape(
+            width: currentWidth,
+            height: currentHeight,
+            top: max(2, _mix(4, 12, p)),
+            bottom: currentBottom,
+            closed: false,
+            wingLength: outlineWing,
+            outset: strokeStyle.outset,
+            topEdgeInset: strokeStyle.topEdgeInset
         )
 
         let canvas = ZStack(alignment: .topLeading) {
@@ -295,6 +341,16 @@ struct NotchAlertView: View {
             radius: _hovering ? 24 : 18,
             y: _hovering ? 11 : 8
         )
+        .overlay(alignment: .top) {
+            if settings.expandingAlertPulseEnabled {
+                _rimPulseOverlay(
+                    outlineShape: outlineShape,
+                    expandedWidth: currentWidth,
+                    wingLength: outlineWing,
+                    strokeStyle: strokeStyle
+                )
+            }
+        }
         .opacity(_reduceMotion ? fade : 1)
         .scaleEffect(_pressed ? 0.975 : (_hovering && expanded && !_reduceMotion ? 1.016 : 1), anchor: .top)
         .animation(NotchAlertMotion.hover, value: _hovering)
@@ -326,6 +382,9 @@ struct NotchAlertView: View {
                 model.dismiss()
             }
         }
+        .onChange(of: model.current?.id) { _, _ in
+            _previewPulseStart = .now
+        }
         .onChange(of: model.stage) { _, stage in
             if stage == .hidden {
                 _hovering = false
@@ -333,6 +392,132 @@ struct NotchAlertView: View {
             }
         }
         .environment(\.colorScheme, .dark)
+    }
+
+    private func _resolvedPulseState(style: NotchStrokeStyle) -> NotchPulseRenderState {
+        let renderedIdentity = coordinator.renderedIdentity
+        let compositorActive = coordinator.signalOpacity > 0.01
+
+        // When the user triggers a Settings preview alert while the ambient compositor is idle,
+        // synthesize the matching agent signal pulse so the rim pulse toggle can be inspected live.
+        if !compositorActive,
+           settings.previewState == nil,
+           let alert = model.current,
+           alert.preview {
+            let previewKind: NotchPreviewState = alert.isError
+                ? .agentError
+                : (alert.blocked ? .agentApproval : .agentDone)
+            let previewSignal = previewKind.resolvedSignal(token: 1)
+            return NotchPulseRenderState(
+                behavior: previewSignal.behavior,
+                incomingColor: previewSignal.color.swiftUIColor,
+                outgoingColor: nil,
+                outgoingOpacity: 0.0,
+                outgoingPulsing: false,
+                transitionStartDate: _previewPulseStart,
+                isTransitioning: true,
+                suppressBeatsAfterDate: nil,
+                strokeStyle: style,
+                reduceMotion: _reduceMotion,
+                isPreviewing: true,
+                isHovered: _hovering,
+                effectiveOpacity: 1.0
+            )
+        }
+
+        let effectiveOpacity = _hovering && coordinator.signalOpacity > 0.01
+            ? max(coordinator.signalOpacity, 0.78)
+            : coordinator.signalOpacity
+
+        return NotchPulseRenderState(
+            behavior: renderedIdentity.behavior,
+            incomingColor: renderedIdentity.color.swiftUIColor,
+            outgoingColor: coordinator.outgoingColor?.swiftUIColor,
+            outgoingOpacity: coordinator.outgoingOpacity,
+            outgoingPulsing: coordinator.outgoingPulsing,
+            transitionStartDate: coordinator.transitionStartDate,
+            isTransitioning: coordinator.isTransitioning,
+            suppressBeatsAfterDate: coordinator.suppressBeatsAfterDate,
+            strokeStyle: style,
+            reduceMotion: _reduceMotion,
+            isPreviewing: settings.isPreviewingAppearance,
+            isHovered: _hovering,
+            effectiveOpacity: effectiveOpacity
+        )
+    }
+
+    private func _rimPulseOverlay(
+        outlineShape: NotchExpandingShape,
+        expandedWidth: CGFloat,
+        wingLength: CGFloat,
+        strokeStyle: NotchStrokeStyle
+    ) -> some View {
+        let overlayWidth = Self.width + Self.overlayHorizontalMargin
+        let overlayHeight = model.notchSize.height + Self.maxBody + 24
+        let pulseState = _resolvedPulseState(style: strokeStyle)
+
+        return TimelineView(
+            .animation(
+                minimumInterval: 1.0 / 60.0,
+                paused: !pulseState.isAnimating || model.progress <= 0.001
+            )
+        ) { context in
+            Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
+                let fullPath = outlineShape.path(in: CGRect(origin: .zero, size: size))
+                NotchPulseRenderer.draw(
+                    fullPath: fullPath,
+                    in: &graphics,
+                    date: context.date,
+                    state: pulseState
+                )
+            }
+            .mask(
+                _expandedWingMask(
+                    totalWidth: overlayWidth,
+                    expandedWidth: expandedWidth,
+                    wingLength: wingLength,
+                    outset: strokeStyle.outset
+                )
+            )
+            .opacity(pulseState.effectiveOpacity * min(1.0, max(0.0, model.progress * 2.2)))
+        }
+        .frame(width: overlayWidth, height: overlayHeight, alignment: .top)
+        .allowsHitTesting(false)
+    }
+
+    private func _expandedWingMask(
+        totalWidth: CGFloat,
+        expandedWidth: CGFloat,
+        wingLength: CGFloat,
+        outset: CGFloat
+    ) -> LinearGradient {
+        let safeTotal = max(1, totalWidth)
+        let center = safeTotal / 2
+        let leftShoulder = center - expandedWidth / 2 - outset
+        let rightShoulder = center + expandedWidth / 2 + outset
+        let wing = max(1, wingLength)
+
+        func stop(_ x: CGFloat, opacity: Double) -> Gradient.Stop {
+            Gradient.Stop(
+                color: .white.opacity(opacity),
+                location: min(1.0, max(0.0, x / safeTotal))
+            )
+        }
+
+        return LinearGradient(
+            stops: [
+                stop(leftShoulder - wing, opacity: 0.0),
+                stop(leftShoulder - wing * 0.62, opacity: 0.16),
+                stop(leftShoulder - wing * 0.30, opacity: 0.55),
+                stop(leftShoulder, opacity: 1.0),
+                stop(rightShoulder, opacity: 1.0),
+                stop(rightShoulder + wing * 0.30, opacity: 0.55),
+                stop(rightShoulder + wing * 0.62, opacity: 0.16),
+                stop(rightShoulder + wing, opacity: 0.0),
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
     }
 
     private func _mix(_ from: CGFloat, _ to: CGFloat, _ progress: CGFloat) -> CGFloat {

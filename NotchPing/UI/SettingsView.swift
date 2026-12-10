@@ -8,9 +8,10 @@ final class SettingsRouter {
     var selectedPane: SettingsView.SettingsPane = .overview
 }
 
-/// Sidebar-driven native macOS Settings window organized into Overview, Modules (Ping, AI Agents),
-/// and App preferences (Appearance, Updates), with live per-state notch previews.
+/// Sidebar-driven native macOS Settings window organized into Overview, Notch (Priority & Appearance),
+/// Modules (Ping, AI Agents, Battery), and Updates, with live per-state notch previews.
 struct SettingsView: View {
+    let signalCoordinator: NotchSignalCoordinator
     let monitor: PingMonitor
     let agentMonitor: AgentMonitor
     let herdrMonitor: HerdrMonitor
@@ -26,10 +27,11 @@ struct SettingsView: View {
 
     enum SettingsPane: String, Hashable, Identifiable {
         case overview
+        case priority
+        case appearance
         case ping
         case aiAgents
         case battery
-        case appearance
         case updates
 
         var id: String { rawValue }
@@ -37,21 +39,23 @@ struct SettingsView: View {
         var title: String {
             switch self {
             case .overview: "Overview"
+            case .priority: "Notch Priority"
+            case .appearance: "Appearance"
             case .ping: "Ping"
             case .aiAgents: "AI Agents"
             case .battery: "Battery"
-            case .appearance: "Appearance"
             case .updates: "Updates"
             }
         }
 
         var subtitle: String {
             switch self {
-            case .overview: "Live signals & notch priority queue"
+            case .overview: "Active notch output & live module health"
+            case .priority: "Signal priority order & queue playback"
+            case .appearance: "Hairline thickness, glow, labels & menu bar"
             case .ping: "ICMP latency target and interval"
-            case .aiAgents: "Hooks, local socket & active sessions"
+            case .aiAgents: "Hooks, expanding alerts & active sessions"
             case .battery: "Charging milestones, low battery & stall alerts"
-            case .appearance: "Hairline thickness, glow, alerts & menu bar"
             case .updates: "Sparkle automatic updates"
             }
         }
@@ -59,10 +63,11 @@ struct SettingsView: View {
         var symbolName: String {
             switch self {
             case .overview: "macbook"
+            case .priority: "arrow.up.arrow.down"
+            case .appearance: "slider.horizontal.3"
             case .ping: "waveform.path.ecg"
             case .aiAgents: "sparkles"
             case .battery: "battery.100percent.bolt"
-            case .appearance: "slider.horizontal.3"
             case .updates: "arrow.triangle.2.circlepath"
             }
         }
@@ -144,6 +149,11 @@ struct SettingsView: View {
             List(selection: $router.selectedPane) {
                 _sidebarRow(.overview)
 
+                Section("Notch") {
+                    _sidebarRow(.priority)
+                    _sidebarRow(.appearance)
+                }
+
                 Section("Modules") {
                     _sidebarRow(.ping, badgeColor: _pingStatusColor)
                     _sidebarRow(
@@ -159,7 +169,6 @@ struct SettingsView: View {
                 }
 
                 Section("App") {
-                    _sidebarRow(.appearance)
                     _sidebarRow(.updates)
                 }
             }
@@ -260,12 +269,22 @@ struct SettingsView: View {
         switch router.selectedPane {
         case .overview:
             _OverviewSettingsPane(
+                signalCoordinator: signalCoordinator,
                 monitor: monitor,
                 agentMonitor: agentMonitor,
                 batteryMonitor: batteryMonitor,
                 settings: settings,
                 pingColor: _pingStatusColor,
                 onSelectPane: { router.selectedPane = $0 }
+            )
+
+        case .priority:
+            _NotchPrioritySettingsPane(settings: settings)
+
+        case .appearance:
+            _AppearanceSettingsPane(
+                settings: settings,
+                onTriggerPreview: _triggerAppearancePreview
             )
 
         case .ping:
@@ -289,12 +308,6 @@ struct SettingsView: View {
             BatterySettingsView(
                 batteryMonitor: batteryMonitor,
                 settings: settings
-            )
-
-        case .appearance:
-            _AppearanceSettingsPane(
-                settings: settings,
-                onTriggerPreview: _triggerAppearancePreview
             )
 
         case .updates:
@@ -424,6 +437,7 @@ struct NotchPreviewStateButton: View {
 // MARK: - Overview Pane
 
 private struct _OverviewSettingsPane: View {
+    let signalCoordinator: NotchSignalCoordinator
     let monitor: PingMonitor
     let agentMonitor: AgentMonitor
     let batteryMonitor: BatteryMonitor
@@ -431,10 +445,33 @@ private struct _OverviewSettingsPane: View {
     let pingColor: Color
     let onSelectPane: (SettingsView.SettingsPane) -> Void
 
-    @State private var _draggingKind: NotchSignalKind?
-
     var body: some View {
+        let activeSignal = signalCoordinator.activeSignal
+        let activeKind = NotchSignalKind.from(sourceKey: activeSignal.identity.sourceKey)
+
         Form {
+            Section("Active Notch Signal") {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(activeSignal.color.swiftUIColor)
+                        .frame(width: 9, height: 9)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(activeKind?.title ?? activeSignal.primaryPill.text)
+                            .font(.headline)
+                        Text(activeSignal.pillItems.map(\.text).joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Notch Priority") {
+                        onSelectPane(.priority)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
             Section("Live Signals") {
                 HStack(spacing: 10) {
                     Circle()
@@ -501,46 +538,6 @@ private struct _OverviewSettingsPane: View {
                     .controlSize(.small)
                 }
             }
-
-            Section {
-                ForEach(Array(settings.signalPriorityOrder.enumerated()), id: \.element.id) { index, kind in
-                    _priorityRow(rank: index + 1, kind: kind)
-                        .opacity(_draggingKind == kind ? 0.45 : 1.0)
-                        .onDrag {
-                            _draggingKind = kind
-                            return NSItemProvider(object: kind.rawValue as NSString)
-                        }
-                        .onDrop(
-                            of: [.text],
-                            delegate: _PriorityRowDropDelegate(
-                                targetKind: kind,
-                                draggingKind: $_draggingKind,
-                                settings: settings
-                            )
-                        )
-                }
-            } header: {
-                HStack(spacing: 8) {
-                    Text("Notch Priority Queue")
-                    Spacer()
-                    Text("Drag to reorder · Toggle Queue")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if !settings.isDefaultPriorityQueue {
-                        Button("Reset") {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                settings.resetPriorityQueueSettings()
-                            }
-                        }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                    }
-                }
-            } footer: {
-                Text("Signals with Queue enabled wait in line if a higher-priority signal is active, then play automatically once it clears.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
         .formStyle(.grouped)
     }
@@ -582,6 +579,58 @@ private struct _OverviewSettingsPane: View {
             }
             return .secondary
         }
+    }
+}
+
+// MARK: - Notch Priority Pane
+
+private struct _NotchPrioritySettingsPane: View {
+    @Bindable var settings: AppSettings
+    @State private var _draggingKind: NotchSignalKind?
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(Array(settings.signalPriorityOrder.enumerated()), id: \.element.id) { index, kind in
+                    _priorityRow(rank: index + 1, kind: kind)
+                        .opacity(_draggingKind == kind ? 0.45 : 1.0)
+                        .onDrag {
+                            _draggingKind = kind
+                            return NSItemProvider(object: kind.rawValue as NSString)
+                        }
+                        .onDrop(
+                            of: [.text],
+                            delegate: _PriorityRowDropDelegate(
+                                targetKind: kind,
+                                draggingKind: $_draggingKind,
+                                settings: settings
+                            )
+                        )
+                }
+            } header: {
+                HStack(spacing: 8) {
+                    Text("Signal Priority Order")
+                    Spacer()
+                    Text("Drag to reorder · Toggle Queue")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if !settings.isDefaultPriorityQueue {
+                        Button("Reset") {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                settings.resetPriorityQueueSettings()
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
+                }
+            } footer: {
+                Text("Top signals win the notch hairline (and expanding alert rim when synced). Signals with Queue enabled wait in line if preempted, then play automatically once higher-priority signals clear.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 
     private func _priorityRow(
@@ -721,6 +770,15 @@ private struct _PingSettingsPane: View {
                             .monospacedDigit()
                     }
                     Spacer()
+                    Button(monitor.isPaused ? "Resume" : "Pause") {
+                        monitor.togglePause()
+                    }
+                    .controlSize(.small)
+
+                    Button("Reset Stats") {
+                        monitor.resetStatistics()
+                    }
+                    .controlSize(.small)
                 }
             }
 
@@ -734,21 +792,23 @@ private struct _PingSettingsPane: View {
                     _handlePresetSelection(newValue)
                 }
 
-                if _selectedPreset == .custom {
-                    HStack(spacing: 8) {
-                        TextField("IP or hostname", text: $_customHostText)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit(_applyCustomHost)
+                HStack(spacing: 8) {
+                    Text("Custom Host")
+                    Spacer()
+                    TextField("IP or hostname", text: $_customHostText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 190)
+                        .onSubmit(_applyCustomHost)
 
-                        Button("Apply", action: _applyCustomHost)
-                            .disabled(PingTarget.sanitizedHost(from: _customHostText) == nil)
-                    }
+                    Button("Apply", action: _applyCustomHost)
+                        .disabled(_selectedPreset != .custom || PingTarget.sanitizedHost(from: _customHostText) == nil)
+                }
+                .disabled(_selectedPreset != .custom)
 
-                    if let error = _customHostError {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
+                if let error = _customHostError, _selectedPreset == .custom {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
 
                 Picker("Interval", selection: $_selectedInterval) {
@@ -766,20 +826,6 @@ private struct _PingSettingsPane: View {
                     NotchPreviewStateButton(.pingGood, title: "Healthy (<50 ms)", settings: settings)
                     NotchPreviewStateButton(.pingModerate, title: "Moderate", settings: settings)
                     NotchPreviewStateButton(.pingAlert, title: "Alert / RTO", settings: settings)
-                    Spacer()
-                }
-            }
-
-            Section("Controls") {
-                HStack(spacing: 10) {
-                    Button(monitor.isPaused ? "Resume Ping" : "Pause Ping") {
-                        monitor.togglePause()
-                    }
-
-                    Button("Reset Stats") {
-                        monitor.resetStatistics()
-                    }
-
                     Spacer()
                 }
             }
@@ -904,24 +950,61 @@ private struct _AppearanceSettingsPane: View {
                 }
             }
 
-            Section("Status Pill") {
-                Toggle("Auto-show label below notch on Amber & Red", isOn: $settings.autoShowAlertPill)
-                Text("When enabled, Amber and Red alerts automatically reveal their status label below the notch without hovering.")
+            Section {
+                ForEach(NotchSignalKind.amberAlertKinds) { kind in
+                    _pillToggleRow(kind: kind)
+                }
+            } header: {
+                HStack {
+                    Text("Auto-Show Status Label — Amber")
+                    Spacer()
+                    if !settings.isDefaultAutoShowPillSettings {
+                        Button("Reset All") {
+                            settings.resetAutoShowPillSettings()
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
+                }
+            }
+
+            Section {
+                ForEach(NotchSignalKind.redAlertKinds) { kind in
+                    _pillToggleRow(kind: kind)
+                }
+            } header: {
+                Text("Auto-Show Status Label — Red")
+            } footer: {
+                Text("Enabled signals automatically reveal their floating status pill below the notch without hovering.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Menu Bar") {
+            Section {
                 Toggle("Show Menu Bar Icon", isOn: $settings.showMenuBarIcon)
-
-                if !settings.showMenuBarIcon {
-                    Text("Reopen NotchPing from Spotlight or Finder anytime to open Settings.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            } header: {
+                Text("Menu Bar")
+            } footer: {
+                Text("When hidden, reopen NotchPing from Spotlight or Finder anytime to access Settings.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func _pillToggleRow(kind: NotchSignalKind) -> some View {
+        Toggle(isOn: Binding(
+            get: { settings.isAutoShowPillEnabled(for: kind) },
+            set: { settings.setAutoShowPill($0, for: kind) }
+        )) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(kind.color.swiftUIColor)
+                    .frame(width: 7, height: 7)
+                Text(kind.title)
+            }
+        }
     }
 
     private var _glowLabel: String {

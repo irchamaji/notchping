@@ -23,7 +23,9 @@ final class AppSettings {
     private static let AI_AGENTS_ENABLED_KEY = "notchping.aiAgentsEnabled"
     private static let BATTERY_ENABLED_KEY = "notchping.batteryEnabled"
     private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
+    private static let AUTO_SHOW_PILL_SIGNAL_KINDS_KEY = "notchping.autoShowPillSignalKinds"
     private static let AGENT_ALERTS_ENABLED_KEY = "notchping.agentAlertsEnabled"
+    private static let EXPANDING_ALERT_PULSE_KEY = "notchping.expandingAlertPulseEnabled"
     private static let SHOW_BLOCKED_ALERTS_KEY = "notchping.showBlockedAlerts"
     private static let SHOW_DONE_ALERTS_KEY = "notchping.showDoneAlerts"
     private static let BLOCKED_ALERT_SECONDS_KEY = "notchping.blockedAlertSeconds"
@@ -57,11 +59,30 @@ final class AppSettings {
         }
     }
 
-    /// Automatically shows the status label below the notch whenever the active signal is Amber or Red.
-    var autoShowAlertPill: Bool {
+    /// Per-signal auto-show status label configuration for Amber and Red signals.
+    var autoShowPillSignalKinds: Set<NotchSignalKind> {
         didSet {
-            _defaults.set(autoShowAlertPill, forKey: Self.AUTO_SHOW_ALERT_PILL_KEY)
+            let valid = autoShowPillSignalKinds.intersection(NotchSignalKind.defaultAutoShowPillKinds)
+            if valid != autoShowPillSignalKinds {
+                autoShowPillSignalKinds = valid
+                return
+            }
+            let sortedRaw = valid.map(\.rawValue).sorted()
+            _defaults.set(sortedRaw, forKey: Self.AUTO_SHOW_PILL_SIGNAL_KINDS_KEY)
+            _defaults.set(!valid.isEmpty, forKey: Self.AUTO_SHOW_ALERT_PILL_KEY)
         }
+    }
+
+    /// Convenience aggregate reflecting whether at least one Amber or Red auto-show label is active.
+    var autoShowAlertPill: Bool {
+        get { !autoShowPillSignalKinds.isEmpty }
+        set {
+            autoShowPillSignalKinds = newValue ? NotchSignalKind.defaultAutoShowPillKinds : []
+        }
+    }
+
+    var isDefaultAutoShowPillSettings: Bool {
+        autoShowPillSignalKinds == NotchSignalKind.defaultAutoShowPillKinds
     }
 
     /// User-ordered priority list (highest to lowest) for all notch signals.
@@ -97,6 +118,13 @@ final class AppSettings {
     var agentAlertsEnabled: Bool {
         didSet {
             _defaults.set(agentAlertsEnabled, forKey: Self.AGENT_ALERTS_ENABLED_KEY)
+        }
+    }
+
+    /// Drives the rim of expanding notch alerts with the active `NotchSignalCompositor` pulse.
+    var expandingAlertPulseEnabled: Bool {
+        didSet {
+            _defaults.set(expandingAlertPulseEnabled, forKey: Self.EXPANDING_ALERT_PULSE_KEY)
         }
     }
 
@@ -222,10 +250,14 @@ final class AppSettings {
             self.batteryEnabled = defaults.bool(forKey: Self.BATTERY_ENABLED_KEY)
         }
 
-        if defaults.object(forKey: Self.AUTO_SHOW_ALERT_PILL_KEY) == nil {
-            self.autoShowAlertPill = true
+        if let rawPillKinds = defaults.stringArray(forKey: Self.AUTO_SHOW_PILL_SIGNAL_KINDS_KEY) {
+            let decoded = Set(rawPillKinds.compactMap(NotchSignalKind.init(rawValue:)))
+            self.autoShowPillSignalKinds = decoded.intersection(NotchSignalKind.defaultAutoShowPillKinds)
+        } else if defaults.object(forKey: Self.AUTO_SHOW_ALERT_PILL_KEY) != nil
+                    && !defaults.bool(forKey: Self.AUTO_SHOW_ALERT_PILL_KEY) {
+            self.autoShowPillSignalKinds = []
         } else {
-            self.autoShowAlertPill = defaults.bool(forKey: Self.AUTO_SHOW_ALERT_PILL_KEY)
+            self.autoShowPillSignalKinds = NotchSignalKind.defaultAutoShowPillKinds
         }
 
         if defaults.object(forKey: Self.STROKE_WIDTH_KEY) == nil {
@@ -249,6 +281,9 @@ final class AppSettings {
         self.agentAlertsEnabled = defaults.object(forKey: Self.AGENT_ALERTS_ENABLED_KEY) == nil
             ? true
             : defaults.bool(forKey: Self.AGENT_ALERTS_ENABLED_KEY)
+        self.expandingAlertPulseEnabled = defaults.object(forKey: Self.EXPANDING_ALERT_PULSE_KEY) == nil
+            ? true
+            : defaults.bool(forKey: Self.EXPANDING_ALERT_PULSE_KEY)
         self.showBlockedAlerts = defaults.object(forKey: Self.SHOW_BLOCKED_ALERTS_KEY) == nil
             ? true
             : defaults.bool(forKey: Self.SHOW_BLOCKED_ALERTS_KEY)
@@ -295,6 +330,36 @@ final class AppSettings {
         } else {
             self.queuedSignalKinds = NotchSignalKind.defaultQueuedKinds
         }
+    }
+
+    func isAutoShowPillEnabled(for kind: NotchSignalKind) -> Bool {
+        autoShowPillSignalKinds.contains(kind)
+    }
+
+    func setAutoShowPill(_ enabled: Bool, for kind: NotchSignalKind) {
+        guard NotchSignalKind.defaultAutoShowPillKinds.contains(kind) else { return }
+        var updated = autoShowPillSignalKinds
+        if enabled {
+            updated.insert(kind)
+        } else {
+            updated.remove(kind)
+        }
+        autoShowPillSignalKinds = updated
+    }
+
+    func resetAutoShowPillSettings() {
+        autoShowPillSignalKinds = NotchSignalKind.defaultAutoShowPillKinds
+    }
+
+    func shouldAutoShowPill(for signal: NotchResolvedSignal) -> Bool {
+        guard signal.behavior != .hidden,
+              signal.color == .amber || signal.color == .red else {
+            return false
+        }
+        if let kind = NotchSignalKind.from(sourceKey: signal.identity.sourceKey) {
+            return autoShowPillSignalKinds.contains(kind)
+        }
+        return !autoShowPillSignalKinds.isEmpty
     }
 
     func showsAlert(_ alert: AgentAlert) -> Bool {

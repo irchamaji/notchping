@@ -10,6 +10,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var herdrMonitor = HerdrMonitor(agentMonitor: agentMonitor)
     private(set) lazy var hookInstaller = AgentHookInstaller(socketPath: agentMonitor.socketPath)
     private(set) lazy var updater: UpdateController = UpdateController(startingUpdater: !_isRunningUnderTests)
+    private(set) lazy var signalCoordinator = NotchSignalCoordinator(
+        monitor: monitor,
+        agentMonitor: agentMonitor,
+        batteryMonitor: batteryMonitor,
+        settings: settings
+    )
 
     private var _overlayController: NotchOverlayController?
     private var _alertController: NotchAlertController?
@@ -28,15 +34,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = updater
 
         let controller = NotchOverlayController(
-            monitor: monitor,
-            agentMonitor: agentMonitor,
-            batteryMonitor: batteryMonitor,
+            coordinator: signalCoordinator,
             settings: settings
         )
         controller.start()
         _overlayController = controller
 
-        let alertController = NotchAlertController(settings: settings, soundPlayer: soundPlayer)
+        let alertController = NotchAlertController(
+            coordinator: signalCoordinator,
+            settings: settings,
+            soundPlayer: soundPlayer
+        )
         alertController.onOpenSettings = { [weak self] in
             self?.showSettings(pane: .aiAgents)
         }
@@ -121,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func _makeSettingsController() -> SettingsWindowController {
         SettingsWindowController(
+            signalCoordinator: signalCoordinator,
             monitor: monitor,
             agentMonitor: agentMonitor,
             herdrMonitor: herdrMonitor,

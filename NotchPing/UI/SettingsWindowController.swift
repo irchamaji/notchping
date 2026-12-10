@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Manages the single reusable NotchPing Settings window for LSUIElement operation.
 final class SettingsWindowController: NSObject, NSWindowDelegate {
+    private let _signalCoordinator: NotchSignalCoordinator
     private let _monitor: PingMonitor
     private let _agentMonitor: AgentMonitor
     private let _herdrMonitor: HerdrMonitor
@@ -16,6 +17,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var _window: NSWindow?
 
     init(
+        signalCoordinator: NotchSignalCoordinator,
         monitor: PingMonitor,
         agentMonitor: AgentMonitor,
         herdrMonitor: HerdrMonitor,
@@ -26,6 +28,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         updater: UpdateController,
         onPreviewAlert: @escaping (Bool) -> Void
     ) {
+        self._signalCoordinator = signalCoordinator
         self._monitor = monitor
         self._agentMonitor = agentMonitor
         self._herdrMonitor = herdrMonitor
@@ -49,6 +52,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         let rootView = SettingsView(
+            signalCoordinator: _signalCoordinator,
             monitor: _monitor,
             agentMonitor: _agentMonitor,
             herdrMonitor: _herdrMonitor,
@@ -65,8 +69,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let window = NSWindow(contentViewController: hostingController)
         window.title = "NotchPing Settings"
         window.styleMask = [.titled, .closable, .resizable]
-        window.minSize = NSSize(width: 620, height: 460)
-        window.setContentSize(NSSize(width: 680, height: 520))
+        window.minSize = NSSize(width: 640, height: 480)
+        window.setContentSize(NSSize(width: 700, height: 560))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()

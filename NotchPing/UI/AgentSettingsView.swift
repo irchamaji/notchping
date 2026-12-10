@@ -16,6 +16,12 @@ struct AgentSettingsView: View {
     @State private var _copiedResetTask: Task<Void, Never>?
 
     var body: some View {
+        let agentsEnabled = settings.aiAgentsEnabled
+        let alertsEnabled = agentsEnabled && settings.agentAlertsEnabled
+        let needsYouEnabled = alertsEnabled && settings.showBlockedAlerts
+        let finishedEnabled = alertsEnabled && settings.showDoneAlerts
+        let audioEnabled = alertsEnabled && !settings.alertSoundsMuted
+
         Form {
             Section {
                 Toggle("Enable AI Agent Signals", isOn: $settings.aiAgentsEnabled)
@@ -31,7 +37,7 @@ struct AgentSettingsView: View {
                 }
 
                 Toggle("Monitor Herdr Terminals Automatically", isOn: $settings.herdrMonitorEnabled)
-                    .disabled(!settings.aiAgentsEnabled)
+                    .disabled(!agentsEnabled)
 
                 HStack(spacing: 8) {
                     Circle()
@@ -46,93 +52,114 @@ struct AgentSettingsView: View {
                 Text("AI Agents")
             }
 
-            Section("Expanding Notch Alerts") {
+            Section {
                 Toggle("Show Expanding Alerts from Notch", isOn: $settings.agentAlertsEnabled)
-                    .disabled(!settings.aiAgentsEnabled)
+                    .disabled(!agentsEnabled)
 
-                Group {
-                    Toggle("Show \"Needs you\" alerts", isOn: $settings.showBlockedAlerts)
+                Toggle("Sync Rim Pulse with Notch Signal", isOn: $settings.expandingAlertPulseEnabled)
+                    .disabled(!alertsEnabled)
 
-                    if settings.showBlockedAlerts {
-                        Picker("Needs you stays for", selection: $settings.blockedAlertSeconds) {
-                            ForEach(AppSettings.ALERT_DURATION_OPTIONS, id: \.self) { sec in
-                                Text("\(sec) seconds").tag(sec)
-                            }
-                        }
+                if #available(macOS 26, *) {
+                    Toggle("Liquid Glass Alert Accents", isOn: $settings.liquidGlassAlertsEnabled)
+                        .disabled(!alertsEnabled)
+                }
+            } header: {
+                Text("Expanding Notch Alerts")
+            } footer: {
+                Text("Sync Rim Pulse drives the expanded notch outline with the live Notch Priority signal.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
-                        Picker("Needs you sound", selection: $settings.blockedAlertSound) {
-                            Text(AlertSoundPlayer.none).tag(AlertSoundPlayer.none)
-                            Divider()
-                            ForEach(AlertSoundPlayer.availableSounds) { sound in
-                                Text(sound.name).tag(sound.name)
-                            }
-                        }
-                        .onChange(of: settings.blockedAlertSound) { _, name in
-                            soundPlayer.play(name: name, volume: settings.alertSoundVolume)
-                        }
-                    }
+            Section("Expanding Alerts — Needs You") {
+                Toggle("Show \"Needs you\" alerts", isOn: $settings.showBlockedAlerts)
+                    .disabled(!alertsEnabled)
 
-                    Toggle("Show \"Finished\" alerts", isOn: $settings.showDoneAlerts)
-
-                    if settings.showDoneAlerts {
-                        Picker("Finished stays for", selection: $settings.doneAlertSeconds) {
-                            ForEach(AppSettings.ALERT_DURATION_OPTIONS, id: \.self) { sec in
-                                Text("\(sec) seconds").tag(sec)
-                            }
-                        }
-
-                        Picker("Finished sound", selection: $settings.doneAlertSound) {
-                            Text(AlertSoundPlayer.none).tag(AlertSoundPlayer.none)
-                            Divider()
-                            ForEach(AlertSoundPlayer.availableSounds) { sound in
-                                Text(sound.name).tag(sound.name)
-                            }
-                        }
-                        .onChange(of: settings.doneAlertSound) { _, name in
-                            soundPlayer.play(name: name, volume: settings.alertSoundVolume)
-                        }
-                    }
-
-                    Toggle("Mute Alert Sounds", isOn: $settings.alertSoundsMuted)
-
-                    HStack(spacing: 10) {
-                        Text("Alert Volume")
-                        Spacer()
-                        Image(systemName: "speaker.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(value: $settings.alertSoundVolume, in: 0...1) {
-                            Text("Alert Volume")
-                        } onEditingChanged: { editing in
-                            if !editing {
-                                soundPlayer.play(name: settings.doneAlertSound, volume: settings.alertSoundVolume)
-                            }
-                        }
-                        .frame(width: 150)
-                        Image(systemName: "speaker.wave.3.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if #available(macOS 26, *) {
-                        Toggle("Liquid Glass Alert Accents", isOn: $settings.liquidGlassAlertsEnabled)
-                    }
-
-                    HStack(spacing: 8) {
-                        Button("Preview \"Needs you\"") {
-                            onPreviewAlert(true)
-                        }
-                        .controlSize(.small)
-
-                        Button("Preview \"Finished\"") {
-                            onPreviewAlert(false)
-                        }
-                        .controlSize(.small)
-
-                        Spacer()
+                Picker("Needs you stays for", selection: $settings.blockedAlertSeconds) {
+                    ForEach(AppSettings.ALERT_DURATION_OPTIONS, id: \.self) { sec in
+                        Text("\(sec) seconds").tag(sec)
                     }
                 }
-                .disabled(!settings.aiAgentsEnabled || !settings.agentAlertsEnabled)
+                .disabled(!needsYouEnabled)
+
+                Picker("Needs you sound", selection: $settings.blockedAlertSound) {
+                    Text(AlertSoundPlayer.none).tag(AlertSoundPlayer.none)
+                    Divider()
+                    ForEach(AlertSoundPlayer.availableSounds) { sound in
+                        Text(sound.name).tag(sound.name)
+                    }
+                }
+                .onChange(of: settings.blockedAlertSound) { _, name in
+                    soundPlayer.play(name: name, volume: settings.alertSoundVolume)
+                }
+                .disabled(!needsYouEnabled || settings.alertSoundsMuted)
+
+                HStack {
+                    Spacer()
+                    Button("Preview \"Needs you\"") {
+                        onPreviewAlert(true)
+                    }
+                    .controlSize(.small)
+                    .disabled(!alertsEnabled)
+                }
+            }
+
+            Section("Expanding Alerts — Finished") {
+                Toggle("Show \"Finished\" alerts", isOn: $settings.showDoneAlerts)
+                    .disabled(!alertsEnabled)
+
+                Picker("Finished stays for", selection: $settings.doneAlertSeconds) {
+                    ForEach(AppSettings.ALERT_DURATION_OPTIONS, id: \.self) { sec in
+                        Text("\(sec) seconds").tag(sec)
+                    }
+                }
+                .disabled(!finishedEnabled)
+
+                Picker("Finished sound", selection: $settings.doneAlertSound) {
+                    Text(AlertSoundPlayer.none).tag(AlertSoundPlayer.none)
+                    Divider()
+                    ForEach(AlertSoundPlayer.availableSounds) { sound in
+                        Text(sound.name).tag(sound.name)
+                    }
+                }
+                .onChange(of: settings.doneAlertSound) { _, name in
+                    soundPlayer.play(name: name, volume: settings.alertSoundVolume)
+                }
+                .disabled(!finishedEnabled || settings.alertSoundsMuted)
+
+                HStack {
+                    Spacer()
+                    Button("Preview \"Finished\"") {
+                        onPreviewAlert(false)
+                    }
+                    .controlSize(.small)
+                    .disabled(!alertsEnabled)
+                }
+            }
+
+            Section("Expanding Alert Audio") {
+                Toggle("Mute Alert Sounds", isOn: $settings.alertSoundsMuted)
+                    .disabled(!alertsEnabled)
+
+                HStack(spacing: 10) {
+                    Text("Alert Volume")
+                    Spacer()
+                    Image(systemName: "speaker.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $settings.alertSoundVolume, in: 0...1) {
+                        Text("Alert Volume")
+                    } onEditingChanged: { editing in
+                        if !editing {
+                            soundPlayer.play(name: settings.doneAlertSound, volume: settings.alertSoundVolume)
+                        }
+                    }
+                    .frame(width: 150)
+                    Image(systemName: "speaker.wave.3.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(!audioEnabled)
             }
 
             Section {
@@ -172,6 +199,7 @@ struct AgentSettingsView: View {
                     }
                 }
             }
+            .disabled(!agentsEnabled)
 
             Section("Hook Integrations") {
                 ForEach(AgentIntegration.allCases) { integration in
@@ -220,6 +248,7 @@ struct AgentSettingsView: View {
                         .foregroundStyle(.red)
                 }
             }
+            .disabled(!agentsEnabled)
 
             Section("Generic CLI & Scripts") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -259,7 +288,7 @@ struct AgentSettingsView: View {
                     NotchPreviewStateButton(.agentError, settings: settings)
                     Spacer()
                 }
-                .disabled(!settings.aiAgentsEnabled)
+                .disabled(!agentsEnabled)
             }
         }
         .formStyle(.grouped)
