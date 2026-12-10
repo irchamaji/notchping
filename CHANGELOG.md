@@ -4,6 +4,17 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-10
+
+### Added
+- **Battery & Charging Milestones on Your Notch:**
+  - **Charger Connected:** Soft 3x slow inward green pulse (edge → center) when you plug in.
+  - **Every 5% Charging Milestone:** Calm 5x slow inward green pulse at each 5% step, with a hover badge (`⚡ 75%`) that stays visible while the battery remains on that milestone percentage.
+  - **Low & Critical Battery Glow Pulse:** Smooth full-stroke breathing glow across the entire notch outline when unplugged and low (**Amber** at ≤20%, **Red** at ≤10%).
+  - **Not Charging Stall Warnings:** Full-stroke glow pulse if your Mac is plugged in (<100%) with no battery percentage increase after **5 minutes** (Amber) and **10 minutes** (Red).
+- **Auto-Show Alert Label (Amber & Red):** New toggle in Settings (**Appearance** & **Battery**) to automatically reveal the status label below the notch for any Amber or Red alert without needing to hover.
+- **Battery Settings Tab & Live Previews:** Dedicated **Battery** pane in Settings with live power status and one-click previews for every battery animation.
+
 ## [1.2.1] - 2026-12-09
 
 ### Fixed
