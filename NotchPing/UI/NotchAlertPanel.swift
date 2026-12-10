@@ -29,6 +29,6 @@ final class NotchAlertPanel: NSPanel {
 }
 
 /// Delivers the first mouse click immediately even though NotchPing runs as a non-activating accessory app.
-final class ClickHostingView<Content: View>: NSHostingView<Content> {
+final class ClickHostingView: NSHostingView<NotchAlertView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
