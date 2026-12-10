@@ -1,13 +1,16 @@
 import SwiftUI
 
 /// Explicit priority tiers inside the unified notch compositor:
-/// Ping Alert (RTO/>120ms) > AI Needs Approval/Error > AI Running > Ping Moderate > AI Done > Ping Good.
+/// Ping Alert > Battery Critical > AI Approval/Error > Battery Warning > AI Running > Ping Moderate > AI Done > Battery Charging > Ping Good.
 nonisolated enum NotchSignalPriority {
     static let PING_ALERT = 100
+    static let BATTERY_CRITICAL = 90
     static let AGENT_ATTENTION = 85
+    static let BATTERY_WARNING = 75
     static let AGENT_RUNNING = 70
     static let PING_MODERATE = 50
     static let AGENT_DONE = 35
+    static let BATTERY_CHARGING = 30
     static let PING_GOOD = 20
     static let PING_CONNECTING = 10
     static let IDLE = 0
@@ -45,34 +48,90 @@ nonisolated enum NotchSignalBehavior: Equatable, Hashable, Sendable {
     case hidden
     case dimStatic(opacity: Double)
     case silentHoverable
-    case sweepThenFade(holdSeconds: Double, fadeOutSeconds: Double, pulseCount: Int = 1)
-    case pulse(periodSeconds: Double, isUrgent: Bool, pulseCount: Int = 1)
+    case sweepThenFade(
+        holdSeconds: Double,
+        fadeOutSeconds: Double,
+        pulseCount: Int = 1,
+        direction: NotchWaveDirection = .outward,
+        staggerSeconds: Double = NotchBeatWave.BURST_STAGGER_SECONDS,
+        waveDurationSeconds: Double = NotchBeatWave.BURST_WAVE_DURATION_SECONDS
+    )
+    case pulse(
+        periodSeconds: Double,
+        isUrgent: Bool,
+        pulseCount: Int = 1,
+        direction: NotchWaveDirection = .outward,
+        staggerSeconds: Double = NotchBeatWave.BURST_STAGGER_SECONDS,
+        waveDurationSeconds: Double = NotchBeatWave.BURST_WAVE_DURATION_SECONDS
+    )
+    /// Full-stroke breathing glow across the entire notch outline (used for low battery & charging stall alerts).
+    case glowPulse(periodSeconds: Double, isUrgent: Bool)
 
     var shouldPulse: Bool {
-        if case .pulse = self { return true }
+        switch self {
+        case .pulse, .glowPulse:
+            true
+        case .hidden, .dimStatic, .silentHoverable, .sweepThenFade:
+            false
+        }
+    }
+
+    var isGlowPulse: Bool {
+        if case .glowPulse = self { return true }
         return false
     }
 
     var pulsePeriodSeconds: Double {
-        if case .pulse(let period, _, _) = self {
-            return period
+        switch self {
+        case .pulse(let period, _, _, _, _, _), .glowPulse(let period, _):
+            period
+        case .hidden, .dimStatic, .silentHoverable, .sweepThenFade:
+            2.2
         }
-        return 2.2
     }
 
     var isUrgentPulse: Bool {
-        if case .pulse(_, let isUrgent, _) = self {
-            return isUrgent
+        switch self {
+        case .pulse(_, let isUrgent, _, _, _, _), .glowPulse(_, let isUrgent):
+            isUrgent
+        case .hidden, .dimStatic, .silentHoverable, .sweepThenFade:
+            false
         }
-        return false
     }
 
     var pulseCount: Int {
         switch self {
-        case .sweepThenFade(_, _, let count), .pulse(_, _, let count):
+        case .sweepThenFade(_, _, let count, _, _, _), .pulse(_, _, let count, _, _, _):
             max(1, count)
-        case .hidden, .dimStatic, .silentHoverable:
+        case .hidden, .dimStatic, .silentHoverable, .glowPulse:
             1
+        }
+    }
+
+    var waveDirection: NotchWaveDirection {
+        switch self {
+        case .sweepThenFade(_, _, _, let direction, _, _), .pulse(_, _, _, let direction, _, _):
+            direction
+        case .hidden, .dimStatic, .silentHoverable, .glowPulse:
+            .outward
+        }
+    }
+
+    var burstStaggerSeconds: Double {
+        switch self {
+        case .sweepThenFade(_, _, _, _, let stagger, _), .pulse(_, _, _, _, let stagger, _):
+            stagger
+        case .hidden, .dimStatic, .silentHoverable, .glowPulse:
+            NotchBeatWave.BURST_STAGGER_SECONDS
+        }
+    }
+
+    var burstWaveDurationSeconds: Double {
+        switch self {
+        case .sweepThenFade(_, _, _, _, _, let duration), .pulse(_, _, _, _, _, let duration):
+            duration
+        case .hidden, .dimStatic, .silentHoverable, .glowPulse:
+            NotchBeatWave.BURST_WAVE_DURATION_SECONDS
         }
     }
 
@@ -80,7 +139,7 @@ nonisolated enum NotchSignalBehavior: Equatable, Hashable, Sendable {
         switch self {
         case .sweepThenFade, .pulse:
             true
-        case .hidden, .dimStatic, .silentHoverable:
+        case .hidden, .dimStatic, .silentHoverable, .glowPulse:
             false
         }
     }
@@ -90,6 +149,14 @@ nonisolated enum NotchSignalBehavior: Equatable, Hashable, Sendable {
 nonisolated struct NotchPillItem: Equatable, Sendable {
     let color: NotchSignalColor
     let text: String
+    /// Stable identity so the pill can animate position swaps when priority order changes.
+    let slot: String
+
+    init(color: NotchSignalColor, text: String, slot: String? = nil) {
+        self.color = color
+        self.text = text
+        self.slot = slot ?? (text.hasSuffix(" ms") ? "ping" : "primary")
+    }
 }
 
 /// Deduplicated visual key that changes only when the notch stroke should run a new visual transition.
@@ -119,14 +186,20 @@ nonisolated struct NotchResolvedSignal: Equatable, Sendable {
     }
 }
 
-/// Transient preview state allowing the user to test any Ping or AI Agent notch animation from Settings.
+/// Transient preview state allowing the user to test any Ping, AI Agent, or Battery notch animation from Settings.
 nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case pingAlert
+    case batteryCritical
+    case batteryNotChargingCritical
     case agentApproval
     case agentError
+    case batteryLow
+    case batteryNotCharging
     case agentRunning
     case pingModerate
     case agentDone
+    case batteryPluggedIn
+    case batteryMilestone
     case pingGood
 
     var id: String { rawValue }
@@ -134,11 +207,17 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
     var title: String {
         switch self {
         case .pingAlert: "Ping Alert (RTO)"
+        case .batteryCritical: "Critical Battery (≤10%)"
+        case .batteryNotChargingCritical: "Not Charging (10m)"
         case .agentApproval: "AI Needs Approval"
         case .agentError: "AI Error"
+        case .batteryLow: "Low Battery (≤20%)"
+        case .batteryNotCharging: "Not Charging (5m)"
         case .agentRunning: "AI Running"
         case .pingModerate: "Ping Moderate"
         case .agentDone: "AI Done"
+        case .batteryPluggedIn: "Charger Connected"
+        case .batteryMilestone: "Battery Milestone (5%)"
         case .pingGood: "Ping Healthy"
         }
     }
@@ -146,11 +225,17 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
     var shortLabel: String {
         switch self {
         case .pingAlert: "Alert / RTO"
+        case .batteryCritical: "Critical (≤10%)"
+        case .batteryNotChargingCritical: "No Charge 10m"
         case .agentApproval: "Approval (2x)"
         case .agentError: "Error (2x)"
+        case .batteryLow: "Low (≤20%)"
+        case .batteryNotCharging: "No Charge 5m"
         case .agentRunning: "Running"
         case .pingModerate: "Moderate"
         case .agentDone: "Done (2x)"
+        case .batteryPluggedIn: "Plug-in (3x In)"
+        case .batteryMilestone: "Milestone (5x In)"
         case .pingGood: "Healthy"
         }
     }
@@ -158,29 +243,34 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
     var patternLabel: String {
         switch self {
         case .pingAlert: "Urgent Beat"
+        case .batteryCritical, .batteryNotChargingCritical: "Red Glow Pulse"
         case .agentApproval, .agentError: "2x Burst"
+        case .batteryLow, .batteryNotCharging: "Amber Glow Pulse"
         case .agentRunning, .pingModerate: "Calm Beat"
         case .agentDone: "2x Burst → Fade"
+        case .batteryPluggedIn: "3x Slow Inward"
+        case .batteryMilestone: "5x Slow Inward"
         case .pingGood: "Sweep → Fade"
         }
     }
 
     var color: NotchSignalColor {
         switch self {
-        case .pingAlert, .agentError: .red
-        case .agentApproval: .amber
+        case .pingAlert, .agentError, .batteryCritical, .batteryNotChargingCritical: .red
+        case .agentApproval, .batteryLow, .batteryNotCharging: .amber
         case .agentRunning: .cyan
         case .pingModerate: .yellow
-        case .agentDone, .pingGood: .green
+        case .agentDone, .pingGood, .batteryPluggedIn, .batteryMilestone: .green
         }
     }
 
     /// True when the animation sweeps and fades out automatically rather than pulsing continuously.
     var isOneShot: Bool {
         switch self {
-        case .agentDone, .pingGood:
+        case .agentDone, .pingGood, .batteryPluggedIn, .batteryMilestone:
             true
-        case .pingAlert, .agentApproval, .agentError, .agentRunning, .pingModerate:
+        case .pingAlert, .agentApproval, .agentError, .agentRunning, .pingModerate,
+             .batteryLow, .batteryCritical, .batteryNotCharging, .batteryNotChargingCritical:
             false
         }
     }
@@ -189,7 +279,11 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
         switch self {
         case .agentDone: 4.5
         case .pingGood: 5.5
-        case .pingAlert, .agentApproval, .agentError, .agentRunning, .pingModerate: nil
+        case .batteryPluggedIn: 4.5
+        case .batteryMilestone: 5.5
+        case .pingAlert, .agentApproval, .agentError, .agentRunning, .pingModerate,
+             .batteryLow, .batteryCritical, .batteryNotCharging, .batteryNotChargingCritical:
+            nil
         }
     }
 
@@ -212,6 +306,44 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
                 color: .red,
                 behavior: behavior,
                 pillItems: [NotchPillItem(color: .red, text: "RTO")],
+                showsStrokeOnHover: true
+            )
+
+        case .batteryCritical:
+            let behavior = NotchSignalBehavior.glowPulse(periodSeconds: 1.8, isUrgent: true)
+            return NotchResolvedSignal(
+                priority: NotchSignalPriority.BATTERY_CRITICAL,
+                identity: NotchVisualIdentity(
+                    sourceKey: "preview.battery.critical",
+                    color: .red,
+                    behavior: behavior,
+                    transitionToken: token
+                ),
+                color: .red,
+                behavior: behavior,
+                pillItems: [
+                    NotchPillItem(color: .red, text: "Critical Battery · 8%"),
+                    NotchPillItem(color: .green, text: "24 ms"),
+                ],
+                showsStrokeOnHover: true
+            )
+
+        case .batteryNotChargingCritical:
+            let behavior = NotchSignalBehavior.glowPulse(periodSeconds: 1.8, isUrgent: true)
+            return NotchResolvedSignal(
+                priority: NotchSignalPriority.BATTERY_CRITICAL,
+                identity: NotchVisualIdentity(
+                    sourceKey: "preview.battery.stalled.critical",
+                    color: .red,
+                    behavior: behavior,
+                    transitionToken: token
+                ),
+                color: .red,
+                behavior: behavior,
+                pillItems: [
+                    NotchPillItem(color: .red, text: "Not Charging (10m) · 62%"),
+                    NotchPillItem(color: .green, text: "24 ms"),
+                ],
                 showsStrokeOnHover: true
             )
 
@@ -256,6 +388,44 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
                 behavior: behavior,
                 pillItems: [
                     NotchPillItem(color: .red, text: "Claude · demo · Error"),
+                    NotchPillItem(color: .green, text: "24 ms"),
+                ],
+                showsStrokeOnHover: true
+            )
+
+        case .batteryLow:
+            let behavior = NotchSignalBehavior.glowPulse(periodSeconds: 2.8, isUrgent: false)
+            return NotchResolvedSignal(
+                priority: NotchSignalPriority.BATTERY_WARNING,
+                identity: NotchVisualIdentity(
+                    sourceKey: "preview.battery.low",
+                    color: .amber,
+                    behavior: behavior,
+                    transitionToken: token
+                ),
+                color: .amber,
+                behavior: behavior,
+                pillItems: [
+                    NotchPillItem(color: .amber, text: "Low Battery · 15%"),
+                    NotchPillItem(color: .green, text: "24 ms"),
+                ],
+                showsStrokeOnHover: true
+            )
+
+        case .batteryNotCharging:
+            let behavior = NotchSignalBehavior.glowPulse(periodSeconds: 2.8, isUrgent: false)
+            return NotchResolvedSignal(
+                priority: NotchSignalPriority.BATTERY_WARNING,
+                identity: NotchVisualIdentity(
+                    sourceKey: "preview.battery.stalled.warning",
+                    color: .amber,
+                    behavior: behavior,
+                    transitionToken: token
+                ),
+                color: .amber,
+                behavior: behavior,
+                pillItems: [
+                    NotchPillItem(color: .amber, text: "Not Charging (5m) · 62%"),
                     NotchPillItem(color: .green, text: "24 ms"),
                 ],
                 showsStrokeOnHover: true
@@ -327,6 +497,55 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
                 showsStrokeOnHover: true
             )
 
+        case .batteryPluggedIn:
+            let behavior = NotchSignalBehavior.sweepThenFade(
+                holdSeconds: 0.5,
+                fadeOutSeconds: 1.6,
+                pulseCount: 3,
+                direction: .inward,
+                staggerSeconds: NotchBeatWave.SLOW_BURST_STAGGER_SECONDS,
+                waveDurationSeconds: NotchBeatWave.SLOW_BURST_WAVE_DURATION_SECONDS
+            )
+            return NotchResolvedSignal(
+                priority: NotchSignalPriority.BATTERY_CHARGING,
+                identity: NotchVisualIdentity(
+                    sourceKey: "preview.battery.plugged",
+                    color: .green,
+                    behavior: behavior,
+                    transitionToken: token
+                ),
+                color: .green,
+                behavior: behavior,
+                pillItems: [NotchPillItem(color: .green, text: "24 ms")],
+                showsStrokeOnHover: true
+            )
+
+        case .batteryMilestone:
+            let behavior = NotchSignalBehavior.sweepThenFade(
+                holdSeconds: 0.5,
+                fadeOutSeconds: 1.8,
+                pulseCount: 5,
+                direction: .inward,
+                staggerSeconds: NotchBeatWave.SLOW_BURST_STAGGER_SECONDS,
+                waveDurationSeconds: NotchBeatWave.SLOW_BURST_WAVE_DURATION_SECONDS
+            )
+            return NotchResolvedSignal(
+                priority: NotchSignalPriority.BATTERY_CHARGING,
+                identity: NotchVisualIdentity(
+                    sourceKey: "preview.battery.milestone",
+                    color: .green,
+                    behavior: behavior,
+                    transitionToken: token
+                ),
+                color: .green,
+                behavior: behavior,
+                pillItems: [
+                    NotchPillItem(color: .green, text: "⚡ 75%"),
+                    NotchPillItem(color: .green, text: "24 ms"),
+                ],
+                showsStrokeOnHover: true
+            )
+
         case .pingGood:
             let behavior = NotchSignalBehavior.sweepThenFade(
                 holdSeconds: NotchSignalCompositor.GREEN_HOLD_SECONDS,
@@ -350,7 +569,7 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
     }
 }
 
-/// Pure, deterministic priority queue compositor combining Ping and AI Agent signals.
+/// Pure, deterministic priority queue compositor combining Ping, AI Agent, and Battery signals.
 nonisolated enum NotchSignalCompositor {
     static let GREEN_HOLD_SECONDS = 1.5
     static let GREEN_FADE_OUT_SECONDS = 3.5
@@ -362,6 +581,8 @@ nonisolated enum NotchSignalCompositor {
         pingCategoryChangedAt: Date,
         pingTransitionToken: UInt64,
         agentSessions: [AgentSession],
+        batterySignal: BatterySignalState = .none,
+        batteryMilestonePercentage: Int? = nil,
         previewState: NotchPreviewState? = nil,
         previewToken: UInt64 = 0,
         now: Date = .now
@@ -385,18 +606,22 @@ nonisolated enum NotchSignalCompositor {
             now: now
         )
         let agentCandidate = activeAgents.first.map { _agentCandidate(for: $0) }
+        let batteryCandidate = _batteryCandidate(for: batterySignal)
 
-        let winner: _Candidate
-        if let agentCandidate, agentCandidate.priority > pingCandidate.priority {
+        var winner = pingCandidate
+        if let agentCandidate, agentCandidate.priority > winner.priority {
             winner = agentCandidate
-        } else {
-            winner = pingCandidate
+        }
+        if let batteryCandidate, batteryCandidate.priority > winner.priority {
+            winner = batteryCandidate
         }
 
         let pillItems = _buildPillItems(
-            winnerIsAgent: agentCandidate != nil && winner.sourceKey == agentCandidate?.sourceKey,
+            winnerSourceKey: winner.sourceKey,
             pingStatus: pingStatus,
-            activeAgents: activeAgents
+            activeAgents: activeAgents,
+            batterySignal: batterySignal,
+            batteryMilestonePercentage: batteryMilestonePercentage
         )
 
         let showsStrokeOnHover = winner.behavior != .hidden
@@ -526,26 +751,118 @@ nonisolated enum NotchSignalCompositor {
         }
     }
 
+    private static func _batteryCandidate(for state: BatterySignalState) -> _Candidate? {
+        switch state {
+        case .none:
+            return nil
+        case .chargingStarted(_, let token, _):
+            return _Candidate(
+                sourceKey: "battery.charging.started",
+                priority: NotchSignalPriority.BATTERY_CHARGING,
+                color: .green,
+                behavior: .sweepThenFade(
+                    holdSeconds: 0.5,
+                    fadeOutSeconds: 1.6,
+                    pulseCount: 3,
+                    direction: .inward,
+                    staggerSeconds: NotchBeatWave.SLOW_BURST_STAGGER_SECONDS,
+                    waveDurationSeconds: NotchBeatWave.SLOW_BURST_WAVE_DURATION_SECONDS
+                ),
+                transitionToken: token
+            )
+        case .chargingMilestone(_, let token, _):
+            return _Candidate(
+                sourceKey: "battery.charging.milestone",
+                priority: NotchSignalPriority.BATTERY_CHARGING,
+                color: .green,
+                behavior: .sweepThenFade(
+                    holdSeconds: 0.5,
+                    fadeOutSeconds: 1.8,
+                    pulseCount: 5,
+                    direction: .inward,
+                    staggerSeconds: NotchBeatWave.SLOW_BURST_STAGGER_SECONDS,
+                    waveDurationSeconds: NotchBeatWave.SLOW_BURST_WAVE_DURATION_SECONDS
+                ),
+                transitionToken: token
+            )
+        case .lowBattery(_, let isCritical):
+            return _Candidate(
+                sourceKey: isCritical ? "battery.low.critical" : "battery.low.warning",
+                priority: isCritical ? NotchSignalPriority.BATTERY_CRITICAL : NotchSignalPriority.BATTERY_WARNING,
+                color: isCritical ? .red : .amber,
+                behavior: .glowPulse(periodSeconds: isCritical ? 1.8 : 2.8, isUrgent: isCritical),
+                transitionToken: 0
+            )
+        case .chargingStalled(_, _, let isCritical):
+            return _Candidate(
+                sourceKey: isCritical ? "battery.stalled.critical" : "battery.stalled.warning",
+                priority: isCritical ? NotchSignalPriority.BATTERY_CRITICAL : NotchSignalPriority.BATTERY_WARNING,
+                color: isCritical ? .red : .amber,
+                behavior: .glowPulse(periodSeconds: isCritical ? 1.8 : 2.8, isUrgent: isCritical),
+                transitionToken: 0
+            )
+        }
+    }
+
     private static func _buildPillItems(
-        winnerIsAgent: Bool,
+        winnerSourceKey: String,
         pingStatus: PingStatus,
-        activeAgents: [AgentSession]
+        activeAgents: [AgentSession],
+        batterySignal: BatterySignalState,
+        batteryMilestonePercentage: Int?
     ) -> [NotchPillItem] {
         let pingColor = _pingColor(for: pingStatus.category)
-        let pingItem = NotchPillItem(color: pingColor, text: pingStatus.pillText)
+        let pingItem = pingStatus == .paused ? nil : NotchPillItem(color: pingColor, text: pingStatus.pillText, slot: "ping")
 
-        guard let topAgent = activeAgents.first else {
-            return [pingItem]
+        let agentItem: NotchPillItem? = activeAgents.first.map { topAgent in
+            let extraCount = activeAgents.count - 1
+            let agentText = extraCount > 0 ? "\(topAgent.pillText) (+\(extraCount))" : topAgent.pillText
+            return NotchPillItem(color: _agentColor(for: topAgent.state), text: agentText, slot: "agent")
         }
 
-        let extraCount = activeAgents.count - 1
-        let agentText = extraCount > 0 ? "\(topAgent.pillText) (+\(extraCount))" : topAgent.pillText
-        let agentItem = NotchPillItem(color: _agentColor(for: topAgent.state), text: agentText)
+        let batteryItem: NotchPillItem? = _batteryPillItem(
+            signal: batterySignal,
+            milestonePercentage: batteryMilestonePercentage
+        )
 
-        if pingStatus == .paused {
-            return [agentItem]
+        var items: [NotchPillItem] = []
+        if winnerSourceKey.hasPrefix("battery.") {
+            if let batteryItem { items.append(batteryItem) }
+            if let agentItem { items.append(agentItem) }
+            if let pingItem { items.append(pingItem) }
+        } else if winnerSourceKey.hasPrefix("agent.") {
+            if let agentItem { items.append(agentItem) }
+            if let batteryItem { items.append(batteryItem) }
+            if let pingItem { items.append(pingItem) }
+        } else {
+            if let pingItem { items.append(pingItem) }
+            if let agentItem { items.append(agentItem) }
+            if let batteryItem { items.append(batteryItem) }
         }
-        return winnerIsAgent ? [agentItem, pingItem] : [pingItem, agentItem]
+
+        if items.isEmpty {
+            return [NotchPillItem(color: pingColor, text: pingStatus.pillText, slot: "ping")]
+        }
+        return items
+    }
+
+    private static func _batteryPillItem(
+        signal: BatterySignalState,
+        milestonePercentage: Int?
+    ) -> NotchPillItem? {
+        switch signal {
+        case .lowBattery(_, let isCritical), .chargingStalled(_, _, let isCritical):
+            guard let text = signal.pillText else { return nil }
+            return NotchPillItem(color: isCritical ? .red : .amber, text: text, slot: "battery")
+        case .chargingMilestone(let percentage, _, _):
+            return NotchPillItem(color: .green, text: "⚡ \(percentage)%", slot: "battery")
+        case .none, .chargingStarted:
+            // Show milestone percentage on hover for as long as battery stays on that milestone number
+            if let milestonePercentage {
+                return NotchPillItem(color: .green, text: "⚡ \(milestonePercentage)%", slot: "battery")
+            }
+            return nil
+        }
     }
 
     private static func _pingColor(for category: PingCategory) -> NotchSignalColor {

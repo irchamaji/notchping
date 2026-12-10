@@ -8,6 +8,7 @@ final class NotchOverlayController {
 
     private let _monitor: PingMonitor
     private let _agentMonitor: AgentMonitor
+    private let _batteryMonitor: BatteryMonitor
     private let _settings: AppSettings
     private let _hoverMonitor = NotchHoverMonitor()
     private let _fullscreenDetector = FullscreenDetector()
@@ -16,9 +17,15 @@ final class NotchOverlayController {
     private var _panel: NotchOverlayPanel?
     private var _screenObserver: NSObjectProtocol?
 
-    init(monitor: PingMonitor, agentMonitor: AgentMonitor, settings: AppSettings) {
+    init(
+        monitor: PingMonitor,
+        agentMonitor: AgentMonitor,
+        batteryMonitor: BatteryMonitor,
+        settings: AppSettings
+    ) {
         self._monitor = monitor
         self._agentMonitor = agentMonitor
+        self._batteryMonitor = batteryMonitor
         self._settings = settings
     }
 
@@ -74,6 +81,7 @@ final class NotchOverlayController {
         let rootView = NotchOverlayView(
             monitor: _monitor,
             agentMonitor: _agentMonitor,
+            batteryMonitor: _batteryMonitor,
             settings: _settings,
             hoverMonitor: _hoverMonitor,
             geometry: geometry

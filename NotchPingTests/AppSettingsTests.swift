@@ -17,13 +17,19 @@ struct AppSettingsTests {
         let initial = AppSettings(defaults: defaults)
         #expect(initial.showMenuBarIcon)
         #expect(initial.aiAgentsEnabled)
+        #expect(initial.batteryEnabled)
+        #expect(initial.autoShowAlertPill)
 
         initial.showMenuBarIcon = false
         initial.aiAgentsEnabled = false
+        initial.batteryEnabled = false
+        initial.autoShowAlertPill = false
 
         let reloaded = AppSettings(defaults: defaults)
         #expect(!reloaded.showMenuBarIcon)
         #expect(!reloaded.aiAgentsEnabled)
+        #expect(!reloaded.batteryEnabled)
+        #expect(!reloaded.autoShowAlertPill)
     }
 
     @Test("Persists, clamps, and resets stroke thickness and glow intensity")

@@ -5,6 +5,7 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let _monitor: PingMonitor
     private let _agentMonitor: AgentMonitor
+    private let _batteryMonitor: BatteryMonitor
     private let _hookInstaller: AgentHookInstaller
     private let _settings: AppSettings
     private let _updater: UpdateController
@@ -13,12 +14,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     init(
         monitor: PingMonitor,
         agentMonitor: AgentMonitor,
+        batteryMonitor: BatteryMonitor,
         hookInstaller: AgentHookInstaller,
         settings: AppSettings,
         updater: UpdateController
     ) {
         self._monitor = monitor
         self._agentMonitor = agentMonitor
+        self._batteryMonitor = batteryMonitor
         self._hookInstaller = hookInstaller
         self._settings = settings
         self._updater = updater
@@ -35,6 +38,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let rootView = SettingsView(
             monitor: _monitor,
             agentMonitor: _agentMonitor,
+            batteryMonitor: _batteryMonitor,
             hookInstaller: _hookInstaller,
             settings: _settings,
             updater: _updater

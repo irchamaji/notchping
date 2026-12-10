@@ -1,7 +1,15 @@
 import Foundation
 
-/// Pure symmetrical path-range math for a beat wave radiating outward from the notch center (`0.5`)
-/// to both outer tips (`0.0` top-left and `1.0` top-right).
+/// Travel direction for beat waves and color sweeps along the symmetrical notch outline.
+nonisolated enum NotchWaveDirection: Equatable, Hashable, Sendable {
+    /// Radiates outward from notch center (`0.5`) toward both outer wing tips (`0.0` & `1.0`).
+    case outward
+    /// Flows inward from both outer wing tips (`0.0` & `1.0`) toward the notch center (`0.5`).
+    case inward
+}
+
+/// Pure symmetrical path-range math for a beat wave traveling between the notch center (`0.5`)
+/// and both outer tips (`0.0` top-left and `1.0` top-right).
 nonisolated enum NotchBeatWave {
     struct Layer: Sendable {
         let halfSpan: Double
@@ -13,6 +21,8 @@ nonisolated enum NotchBeatWave {
     static let TRANSITION_DURATION_SECONDS = 0.85
     static let BURST_STAGGER_SECONDS = 0.15
     static let BURST_WAVE_DURATION_SECONDS = 0.90
+    static let SLOW_BURST_STAGGER_SECONDS = 0.34
+    static let SLOW_BURST_WAVE_DURATION_SECONDS = 1.25
 
     /// Concentric feathered layers forming a smooth luminous pulse without segment seams.
     static let LAYERS: [Layer] = [
@@ -34,38 +44,56 @@ nonisolated enum NotchBeatWave {
         Layer(halfSpan: 0.022, coreOpacity: 0.25, glowOpacity: 0.10),
     ]
 
-    /// Total time for all waves in a burst of `pulseCount` to sweep from center past the wing tips.
-    static func burstActiveDuration(pulseCount: Int) -> TimeInterval {
+    /// Total time for all waves in a burst of `pulseCount` to sweep across the notch.
+    static func burstActiveDuration(
+        pulseCount: Int,
+        staggerSeconds: Double = BURST_STAGGER_SECONDS,
+        waveDurationSeconds: Double = BURST_WAVE_DURATION_SECONDS
+    ) -> TimeInterval {
         let count = max(1, pulseCount)
         if count == 1 {
             return TRANSITION_DURATION_SECONDS
         }
-        return Double(count - 1) * BURST_STAGGER_SECONDS + BURST_WAVE_DURATION_SECONDS
+        return Double(count - 1) * staggerSeconds + waveDurationSeconds
     }
 
-    /// Computes normalized wave centers `d ∈ [-0.22, 1.28]` for every active wave in a burst.
-    /// Set `startingWaveIndex` to `1` during an initial color-sweep transition when wave 0 is rendered
-    /// at the color-sweep wavefront.
+    /// Computes normalized wave centers `d ∈ [-0.28, 1.28]` for every active wave in a burst.
+    /// - Outward: travels from `-0.22` (center) → `1.28` (past outer wing tips).
+    /// - Inward: travels from `1.22` (outer wing tips) → `-0.28` (merges at notch center).
     static func burstWaveCenters(
         burstElapsed: TimeInterval,
         pulseCount: Int,
-        startingWaveIndex: Int = 0
+        startingWaveIndex: Int = 0,
+        direction: NotchWaveDirection = .outward,
+        staggerSeconds: Double = BURST_STAGGER_SECONDS,
+        waveDurationSeconds: Double = BURST_WAVE_DURATION_SECONDS
     ) -> [Double] {
         let count = max(1, pulseCount)
-        guard burstElapsed >= 0, startingWaveIndex < count else { return [] }
+        guard burstElapsed >= 0, startingWaveIndex < count, waveDurationSeconds > 0 else { return [] }
 
         var centers: [Double] = []
         centers.reserveCapacity(count - startingWaveIndex)
         for index in startingWaveIndex..<count {
-            let localElapsed = burstElapsed - Double(index) * BURST_STAGGER_SECONDS
-            guard localElapsed >= 0, localElapsed < BURST_WAVE_DURATION_SECONDS else {
+            let localElapsed = burstElapsed - Double(index) * staggerSeconds
+            guard localElapsed >= 0, localElapsed < waveDurationSeconds else {
                 continue
             }
-            let normalized = localElapsed / BURST_WAVE_DURATION_SECONDS
+            let normalized = localElapsed / waveDurationSeconds
             let eased = 1.0 - pow(1.0 - normalized, 1.35)
-            centers.append(-0.22 + eased * 1.50)
+            switch direction {
+            case .outward:
+                centers.append(-0.22 + eased * 1.50)
+            case .inward:
+                centers.append(1.22 - eased * 1.50)
+            }
         }
         return centers
+    }
+
+    /// Smooth full-stroke breathing glow intensity in `[0, 1]` for `.glowPulse` behaviors.
+    static func glowPulseFactor(elapsed: TimeInterval, period: Double) -> Double {
+        let progress = cycleProgress(elapsed: elapsed, period: period)
+        return 0.5 - 0.5 * cos(2.0 * .pi * progress)
     }
 
     /// Computes normalized wave center position `d ∈ [-0.24, 1.32]` for cycle progress `p ∈ [0, 1)`.
@@ -185,7 +213,14 @@ nonisolated enum NotchBeatWave {
 
         let pulseCount = behavior.pulseCount
         let initialBurstDuration = pulseCount > 1
-            ? max(transitionDuration, burstActiveDuration(pulseCount: pulseCount))
+            ? max(
+                transitionDuration,
+                burstActiveDuration(
+                    pulseCount: pulseCount,
+                    staggerSeconds: behavior.burstStaggerSeconds,
+                    waveDurationSeconds: behavior.burstWaveDurationSeconds
+                )
+            )
             : transitionDuration
 
         if elapsed >= 0, elapsed < initialBurstDuration {
@@ -196,9 +231,17 @@ nonisolated enum NotchBeatWave {
             return 0
         }
 
+        if behavior.isGlowPulse {
+            return 0
+        }
+
         let period = behavior.pulsePeriodSeconds
         if pulseCount > 1 {
-            let activeDuration = burstActiveDuration(pulseCount: pulseCount)
+            let activeDuration = burstActiveDuration(
+                pulseCount: pulseCount,
+                staggerSeconds: behavior.burstStaggerSeconds,
+                waveDurationSeconds: behavior.burstWaveDurationSeconds
+            )
             let effectivePeriod = max(period, activeDuration + 0.35)
             let restDuration = effectivePeriod - activeDuration
             let postEntryElapsed = max(0.0, elapsed - initialBurstDuration)
@@ -219,11 +262,17 @@ nonisolated enum NotchBeatWave {
     }
 }
 
-/// Partition of the notch stroke during a center-outward color transition wave.
+/// Partition of the notch stroke during a symmetrical color transition wave (outward or inward).
 nonisolated struct NotchColorSweep: Equatable, Sendable {
     let front: Double
+    let direction: NotchWaveDirection
 
-    /// Centered continuous arc already painted with the incoming status color.
+    init(front: Double, direction: NotchWaveDirection = .outward) {
+        self.front = front
+        self.direction = direction
+    }
+
+    /// Centered continuous arc already painted with the incoming status color (for outward sweeps).
     var innerRange: ClosedRange<Double>? {
         let clamped = min(1.0, max(0.0, front))
         guard clamped > 0.0 else { return nil }
@@ -231,7 +280,7 @@ nonisolated struct NotchColorSweep: Equatable, Sendable {
         return (0.5 - halfWidth)...(0.5 + halfWidth)
     }
 
-    /// Symmetrical outer arcs still holding the outgoing status color until the wave reaches them.
+    /// Symmetrical outer arcs still holding the outgoing status color (for outward sweeps).
     var outerRanges: [ClosedRange<Double>] {
         let clamped = min(1.0, max(0.0, front))
         guard clamped < 1.0 else { return [] }
@@ -247,5 +296,37 @@ nonisolated struct NotchColorSweep: Equatable, Sendable {
             ranges.append(rightStart...1.0)
         }
         return ranges
+    }
+
+    /// Path ranges already painted with the incoming color (center-outward or edge-inward).
+    var incomingRanges: [ClosedRange<Double>] {
+        switch direction {
+        case .outward:
+            return innerRange.map { [$0] } ?? []
+        case .inward:
+            let clamped = min(1.0, max(0.0, front))
+            guard clamped > 0.0 else { return [] }
+            if clamped >= 1.0 {
+                return [0.0...1.0]
+            }
+            let edgeWidth = clamped * 0.5
+            return [0.0...edgeWidth, (1.0 - edgeWidth)...1.0]
+        }
+    }
+
+    /// Path ranges still holding the outgoing color until the wavefront reaches them.
+    var outgoingRanges: [ClosedRange<Double>] {
+        switch direction {
+        case .outward:
+            return outerRanges
+        case .inward:
+            let clamped = min(1.0, max(0.0, front))
+            guard clamped < 1.0 else { return [] }
+            let edgeWidth = clamped * 0.5
+            let low = edgeWidth
+            let high = 1.0 - edgeWidth
+            guard high > low else { return [] }
+            return [low...high]
+        }
     }
 }

@@ -179,4 +179,69 @@ struct NotchSignalCompositorTests {
             #expect(resolved.showsStrokeOnHover)
         }
     }
+
+    @Test("Integrates battery charging milestones, glow pulse alerts, and milestone-only hover pill")
+    func integratesBatterySignalsAndMilestonePill() {
+        let now = Date(timeIntervalSince1970: 5_000)
+
+        // 1. Plug-in (3x slow inward) has lower priority than AI Running and emits no battery pill
+        let plugInResolved = NotchSignalCompositor.resolve(
+            pingStatus: .good(latencyMs: 18),
+            pingCategoryChangedAt: Date(timeIntervalSince1970: 4_000),
+            pingTransitionToken: 1,
+            agentSessions: [],
+            batterySignal: .chargingStarted(percentage: 62, token: 9, startedAt: now),
+            batteryMilestonePercentage: nil,
+            now: now
+        )
+        #expect(plugInResolved.priority == NotchSignalPriority.BATTERY_CHARGING)
+        #expect(plugInResolved.color == .green)
+        #expect(plugInResolved.behavior.pulseCount == 3)
+        #expect(plugInResolved.behavior.waveDirection == .inward)
+        #expect(plugInResolved.primaryPill.text == "18 ms")
+        #expect(plugInResolved.secondaryPillText == nil)
+
+        // 2. 5% Milestone (5x slow inward) shows ⚡ 75% in hover pill even after burst fades while still at 75%
+        let milestoneBurst = NotchSignalCompositor.resolve(
+            pingStatus: .good(latencyMs: 18),
+            pingCategoryChangedAt: Date(timeIntervalSince1970: 4_000),
+            pingTransitionToken: 1,
+            agentSessions: [],
+            batterySignal: .chargingMilestone(percentage: 75, token: 10, startedAt: now),
+            batteryMilestonePercentage: 75,
+            now: now
+        )
+        #expect(milestoneBurst.behavior.pulseCount == 5)
+        #expect(milestoneBurst.behavior.waveDirection == .inward)
+        #expect(milestoneBurst.primaryPill.text == "⚡ 75%")
+        #expect(milestoneBurst.secondaryPillText == "18 ms")
+
+        let milestoneHoverAfterFade = NotchSignalCompositor.resolve(
+            pingStatus: .good(latencyMs: 18),
+            pingCategoryChangedAt: Date(timeIntervalSince1970: 4_000),
+            pingTransitionToken: 1,
+            agentSessions: [],
+            batterySignal: .none,
+            batteryMilestonePercentage: 75,
+            now: now
+        )
+        #expect(milestoneHoverAfterFade.primaryPill.text == "18 ms")
+        #expect(milestoneHoverAfterFade.secondaryPillText == "⚡ 75%")
+
+        // 3. Charging stalled 10m emits red full-stroke glow pulse and beats AI Attention
+        let attention = Self._makeSession(state: .attention, updatedAt: now, expiresAt: now.addingTimeInterval(600))
+        let stalledCritical = NotchSignalCompositor.resolve(
+            pingStatus: .good(latencyMs: 18),
+            pingCategoryChangedAt: Date(timeIntervalSince1970: 4_000),
+            pingTransitionToken: 1,
+            agentSessions: [attention],
+            batterySignal: .chargingStalled(percentage: 52, stalledMinutes: 10, isCritical: true),
+            batteryMilestonePercentage: nil,
+            now: now
+        )
+        #expect(stalledCritical.priority == NotchSignalPriority.BATTERY_CRITICAL)
+        #expect(stalledCritical.color == .red)
+        #expect(stalledCritical.behavior.isGlowPulse)
+        #expect(stalledCritical.primaryPill.text == "Not Charging (10m) · 52%")
+    }
 }

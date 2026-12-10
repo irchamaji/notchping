@@ -14,6 +14,8 @@ final class AppSettings {
     private static let STROKE_WIDTH_KEY = "notchping.strokeWidth"
     private static let GLOW_INTENSITY_KEY = "notchping.glowIntensity"
     private static let AI_AGENTS_ENABLED_KEY = "notchping.aiAgentsEnabled"
+    private static let BATTERY_ENABLED_KEY = "notchping.batteryEnabled"
+    private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
 
     private let _defaults: UserDefaults
 
@@ -26,6 +28,19 @@ final class AppSettings {
     var aiAgentsEnabled: Bool {
         didSet {
             _defaults.set(aiAgentsEnabled, forKey: Self.AI_AGENTS_ENABLED_KEY)
+        }
+    }
+
+    var batteryEnabled: Bool {
+        didSet {
+            _defaults.set(batteryEnabled, forKey: Self.BATTERY_ENABLED_KEY)
+        }
+    }
+
+    /// Automatically shows the status label below the notch whenever the active signal is Amber or Red.
+    var autoShowAlertPill: Bool {
+        didSet {
+            _defaults.set(autoShowAlertPill, forKey: Self.AUTO_SHOW_ALERT_PILL_KEY)
         }
     }
 
@@ -76,6 +91,18 @@ final class AppSettings {
             self.aiAgentsEnabled = true
         } else {
             self.aiAgentsEnabled = defaults.bool(forKey: Self.AI_AGENTS_ENABLED_KEY)
+        }
+
+        if defaults.object(forKey: Self.BATTERY_ENABLED_KEY) == nil {
+            self.batteryEnabled = true
+        } else {
+            self.batteryEnabled = defaults.bool(forKey: Self.BATTERY_ENABLED_KEY)
+        }
+
+        if defaults.object(forKey: Self.AUTO_SHOW_ALERT_PILL_KEY) == nil {
+            self.autoShowAlertPill = true
+        } else {
+            self.autoShowAlertPill = defaults.bool(forKey: Self.AUTO_SHOW_ALERT_PILL_KEY)
         }
 
         if defaults.object(forKey: Self.STROKE_WIDTH_KEY) == nil {

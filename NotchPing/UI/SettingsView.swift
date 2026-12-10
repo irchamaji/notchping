@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsView: View {
     let monitor: PingMonitor
     let agentMonitor: AgentMonitor
+    let batteryMonitor: BatteryMonitor
     let hookInstaller: AgentHookInstaller
     @Bindable var settings: AppSettings
     @Bindable var updater: UpdateController
@@ -17,6 +18,7 @@ struct SettingsView: View {
         case overview
         case ping
         case aiAgents
+        case battery
         case appearance
         case updates
 
@@ -27,6 +29,7 @@ struct SettingsView: View {
             case .overview: "Overview"
             case .ping: "Ping"
             case .aiAgents: "AI Agents"
+            case .battery: "Battery"
             case .appearance: "Appearance"
             case .updates: "Updates"
             }
@@ -37,7 +40,8 @@ struct SettingsView: View {
             case .overview: "Live signals & notch priority queue"
             case .ping: "ICMP latency target and interval"
             case .aiAgents: "Hooks, local socket & active sessions"
-            case .appearance: "Hairline thickness, glow & menu bar"
+            case .battery: "Charging milestones, low battery & stall alerts"
+            case .appearance: "Hairline thickness, glow, alerts & menu bar"
             case .updates: "Sparkle automatic updates"
             }
         }
@@ -47,6 +51,7 @@ struct SettingsView: View {
             case .overview: "macbook"
             case .ping: "waveform.path.ecg"
             case .aiAgents: "sparkles"
+            case .battery: "battery.100percent.bolt"
             case .appearance: "slider.horizontal.3"
             case .updates: "arrow.triangle.2.circlepath"
             }
@@ -81,6 +86,24 @@ struct SettingsView: View {
                 }
             }
         }
+        .onChange(of: settings.batteryEnabled) { _, isEnabled in
+            if isEnabled {
+                batteryMonitor.start()
+            } else {
+                batteryMonitor.stop()
+                if let active = settings.previewState,
+                   [
+                       .batteryPluggedIn,
+                       .batteryMilestone,
+                       .batteryLow,
+                       .batteryCritical,
+                       .batteryNotCharging,
+                       .batteryNotChargingCritical,
+                   ].contains(active) {
+                    settings.clearPreview()
+                }
+            }
+        }
         .onChange(of: settings.strokeWidth) { _, _ in
             _triggerAppearancePreview()
         }
@@ -106,6 +129,11 @@ struct SettingsView: View {
                         .aiAgents,
                         badgeText: _activeAgentBadgeText,
                         badgeColor: _activeAgentBadgeColor
+                    )
+                    _sidebarRow(
+                        .battery,
+                        badgeText: _batteryBadgeText,
+                        badgeColor: _batteryBadgeColor
                     )
                 }
 
@@ -213,6 +241,7 @@ struct SettingsView: View {
             _OverviewSettingsPane(
                 monitor: monitor,
                 agentMonitor: agentMonitor,
+                batteryMonitor: batteryMonitor,
                 settings: settings,
                 pingColor: _pingStatusColor,
                 onSelectPane: { _selectedPane = $0 }
@@ -229,6 +258,12 @@ struct SettingsView: View {
             AgentSettingsView(
                 agentMonitor: agentMonitor,
                 hookInstaller: hookInstaller,
+                settings: settings
+            )
+
+        case .battery:
+            BatterySettingsView(
+                batteryMonitor: batteryMonitor,
                 settings: settings
             )
 
@@ -270,6 +305,28 @@ struct SettingsView: View {
         case .running: return NotchSignalColor.cyan.swiftUIColor
         case .done: return NotchSignalColor.green.swiftUIColor
         case .clear: return nil
+        }
+    }
+
+    private var _batteryBadgeText: String? {
+        guard settings.batteryEnabled, batteryMonitor.hasBattery, let snapshot = batteryMonitor.snapshot else {
+            return nil
+        }
+        return "\(snapshot.percentage)%"
+    }
+
+    private var _batteryBadgeColor: Color? {
+        guard settings.batteryEnabled, batteryMonitor.hasBattery else { return nil }
+        switch batteryMonitor.signalState {
+        case .lowBattery(_, let isCritical), .chargingStalled(_, _, let isCritical):
+            return isCritical ? NotchSignalColor.red.swiftUIColor : NotchSignalColor.amber.swiftUIColor
+        case .chargingStarted, .chargingMilestone:
+            return NotchSignalColor.green.swiftUIColor
+        case .none:
+            if let snapshot = batteryMonitor.snapshot, snapshot.isPluggedIn {
+                return NotchSignalColor.green.swiftUIColor
+            }
+            return nil
         }
     }
 
@@ -345,6 +402,7 @@ struct NotchPreviewStateButton: View {
 private struct _OverviewSettingsPane: View {
     let monitor: PingMonitor
     let agentMonitor: AgentMonitor
+    let batteryMonitor: BatteryMonitor
     let settings: AppSettings
     let pingColor: Color
     let onSelectPane: (SettingsView.SettingsPane) -> Void
@@ -397,16 +455,41 @@ private struct _OverviewSettingsPane: View {
                         .controlSize(.small)
                     }
                 }
+
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(_batteryDotColor)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Battery")
+                            .font(.headline)
+                        Text(settings.batteryEnabled ? batteryMonitor.statusSummary : "Disabled")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Configure") {
+                        onSelectPane(.battery)
+                    }
+                    .controlSize(.small)
+                }
             }
 
             Section {
                 _priorityRow(rank: 1, state: .pingAlert, title: "Ping Alert (RTO / >120 ms)")
-                _priorityRow(rank: 2, state: .agentApproval, title: "AI Needs Approval")
-                _priorityRow(rank: 2, state: .agentError, title: "AI Error")
-                _priorityRow(rank: 3, state: .agentRunning, title: "AI Running")
-                _priorityRow(rank: 4, state: .pingModerate, title: "Ping Moderate (50–120 ms)")
-                _priorityRow(rank: 5, state: .agentDone, title: "AI Done")
-                _priorityRow(rank: 6, state: .pingGood, title: "Ping Healthy (<50 ms)")
+                _priorityRow(rank: 2, state: .batteryCritical, title: "Critical Battery (≤10%)")
+                _priorityRow(rank: 2, state: .batteryNotChargingCritical, title: "Not Charging (10m)")
+                _priorityRow(rank: 3, state: .agentApproval, title: "AI Needs Approval")
+                _priorityRow(rank: 3, state: .agentError, title: "AI Error")
+                _priorityRow(rank: 4, state: .batteryLow, title: "Low Battery (≤20%)")
+                _priorityRow(rank: 4, state: .batteryNotCharging, title: "Not Charging (5m)")
+                _priorityRow(rank: 5, state: .agentRunning, title: "AI Running")
+                _priorityRow(rank: 6, state: .pingModerate, title: "Ping Moderate (50–120 ms)")
+                _priorityRow(rank: 7, state: .agentDone, title: "AI Done")
+                _priorityRow(rank: 8, state: .batteryPluggedIn, title: "Charger Connected")
+                _priorityRow(rank: 8, state: .batteryMilestone, title: "Battery Milestone (+5%)")
+                _priorityRow(rank: 9, state: .pingGood, title: "Ping Healthy (<50 ms)")
             } header: {
                 HStack {
                     Text("Notch Priority Queue")
@@ -442,6 +525,21 @@ private struct _OverviewSettingsPane: View {
             return "\(top.menuSummary)\(extra)"
         }
         return agentMonitor.isListening ? "Listening · No active sessions" : "Socket stopped"
+    }
+
+    private var _batteryDotColor: Color {
+        guard settings.batteryEnabled, batteryMonitor.hasBattery else { return .secondary }
+        switch batteryMonitor.signalState {
+        case .lowBattery(_, let isCritical), .chargingStalled(_, _, let isCritical):
+            return isCritical ? NotchSignalColor.red.swiftUIColor : NotchSignalColor.amber.swiftUIColor
+        case .chargingStarted, .chargingMilestone:
+            return NotchSignalColor.green.swiftUIColor
+        case .none:
+            if let snapshot = batteryMonitor.snapshot, snapshot.isPluggedIn {
+                return NotchSignalColor.green.swiftUIColor.opacity(0.65)
+            }
+            return .secondary
+        }
     }
 
     private func _priorityRow(
@@ -696,6 +794,13 @@ private struct _AppearanceSettingsPane: View {
                     NotchPreviewStateButton(.agentApproval, title: "Amber", settings: settings)
                     Spacer()
                 }
+            }
+
+            Section("Status Pill") {
+                Toggle("Auto-show label below notch on Amber & Red", isOn: $settings.autoShowAlertPill)
+                Text("When enabled, Amber and Red alerts automatically reveal their status label below the notch without hovering.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Menu Bar") {

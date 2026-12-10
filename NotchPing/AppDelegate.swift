@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let settings = AppSettings()
     let monitor = PingMonitor()
     let agentMonitor = AgentMonitor()
+    let batteryMonitor = BatteryMonitor()
     private(set) lazy var hookInstaller = AgentHookInstaller(socketPath: agentMonitor.socketPath)
     private(set) lazy var updater: UpdateController = UpdateController(startingUpdater: !_isRunningUnderTests)
 
@@ -26,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = NotchOverlayController(
             monitor: monitor,
             agentMonitor: agentMonitor,
+            batteryMonitor: batteryMonitor,
             settings: settings
         )
         controller.start()
@@ -34,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _settingsController = SettingsWindowController(
             monitor: monitor,
             agentMonitor: agentMonitor,
+            batteryMonitor: batteryMonitor,
             hookInstaller: hookInstaller,
             settings: settings,
             updater: updater
@@ -43,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.aiAgentsEnabled {
             try? hookInstaller.ensureHelperScriptsInstalled()
             agentMonitor.start()
+        }
+
+        if settings.batteryEnabled {
+            batteryMonitor.start()
         }
     }
 
@@ -55,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         monitor.stop()
         agentMonitor.stop()
+        batteryMonitor.stop()
         _overlayController?.stop()
     }
 
@@ -72,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             _settingsController = SettingsWindowController(
                 monitor: monitor,
                 agentMonitor: agentMonitor,
+                batteryMonitor: batteryMonitor,
                 hookInstaller: hookInstaller,
                 settings: settings,
                 updater: updater

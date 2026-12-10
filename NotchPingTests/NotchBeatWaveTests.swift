@@ -143,4 +143,28 @@ struct NotchBeatWaveTests {
         )
         #expect(duringRest == 0.0)
     }
+
+    @Test("Inward slow burst waves travel from outer wing tips toward notch center")
+    func inwardSlowBurstDirectionAndGlowPulse() {
+        let inwardCenters = NotchBeatWave.burstWaveCenters(
+            burstElapsed: 0.45,
+            pulseCount: 3,
+            direction: .inward,
+            staggerSeconds: NotchBeatWave.SLOW_BURST_STAGGER_SECONDS,
+            waveDurationSeconds: NotchBeatWave.SLOW_BURST_WAVE_DURATION_SECONDS
+        )
+        #expect(inwardCenters.count == 2)
+        // Wave 0 started earlier so it has traveled closer to center (smaller d) than wave 1
+        #expect(inwardCenters[0] < inwardCenters[1])
+
+        // Inward color sweep paints outer wings first and leaves center for outgoing
+        let inwardSweep = NotchColorSweep(front: 0.5, direction: .inward)
+        #expect(inwardSweep.incomingRanges == [0.0...0.25, 0.75...1.0])
+        #expect(inwardSweep.outgoingRanges == [0.25...0.75])
+
+        // Full-stroke glow pulse smoothly oscillates in [0, 1]
+        #expect(abs(NotchBeatWave.glowPulseFactor(elapsed: 0.0, period: 2.0) - 0.0) < 1e-9)
+        #expect(abs(NotchBeatWave.glowPulseFactor(elapsed: 1.0, period: 2.0) - 1.0) < 1e-9)
+        #expect(abs(NotchBeatWave.glowPulseFactor(elapsed: 2.0, period: 2.0) - 0.0) < 1e-9)
+    }
 }

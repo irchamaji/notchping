@@ -8,6 +8,7 @@ import SwiftUI
 struct NotchOverlayView: View {
     let monitor: PingMonitor
     let agentMonitor: AgentMonitor
+    let batteryMonitor: BatteryMonitor
     let settings: AppSettings
     let hoverMonitor: NotchHoverMonitor
     let geometry: NotchGeometry
@@ -36,9 +37,21 @@ struct NotchOverlayView: View {
             pingCategoryChangedAt: monitor.categoryChangedAt,
             pingTransitionToken: monitor.categoryTransitionToken,
             agentSessions: settings.aiAgentsEnabled ? agentMonitor.activeSessions : [],
+            batterySignal: settings.batteryEnabled ? batteryMonitor.signalState : .none,
+            batteryMilestonePercentage: settings.batteryEnabled ? batteryMonitor.activeMilestonePercentage : nil,
             previewState: settings.previewState,
             previewToken: settings.previewToken
         )
+    }
+
+    private func _shouldShowPill(for signal: NotchResolvedSignal) -> Bool {
+        if hoverMonitor.isHovering {
+            return true
+        }
+        guard settings.autoShowAlertPill, signal.behavior != .hidden else {
+            return false
+        }
+        return signal.color == .amber || signal.color == .red
     }
 
     private var _shouldBeat: Bool {
@@ -109,38 +122,72 @@ struct NotchOverlayView: View {
         let outgoingOpacity = _outgoingOpacity
         let outgoingPulsing = _outgoingPulsing
         let shouldBeat = _shouldBeat
+        let isGlowPulse = activeBehavior.isGlowPulse
         let isAnimating = shouldBeat || _isTransitioning
         let period = activeBehavior.pulsePeriodSeconds
         let isUrgent = activeBehavior.isUrgentPulse
         let pulseCount = activeBehavior.pulseCount
+        let waveDirection = activeBehavior.waveDirection
+        let burstStagger = activeBehavior.burstStaggerSeconds
+        let burstWaveDuration = activeBehavior.burstWaveDurationSeconds
         let entryBurstDuration = pulseCount > 1
-            ? max(NotchBeatWave.TRANSITION_DURATION_SECONDS, NotchBeatWave.burstActiveDuration(pulseCount: pulseCount))
+            ? max(
+                NotchBeatWave.TRANSITION_DURATION_SECONDS,
+                NotchBeatWave.burstActiveDuration(
+                    pulseCount: pulseCount,
+                    staggerSeconds: burstStagger,
+                    waveDurationSeconds: burstWaveDuration
+                )
+            )
             : NotchBeatWave.TRANSITION_DURATION_SECONDS
         let transitionStart = _transitionStartDate
         let suppressBeatsAfterDate = _suppressBeatsAfterDate
         let reduceMotion = _reduceMotion
         let currentOpacity = max(_signalOpacity, _hoverStrokeOpacity, _previewStrokeOpacity)
+        let shouldShowPill = _shouldShowPill(for: resolvedSignal)
 
         ZStack(alignment: .top) {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimating)) { context in
                 let elapsed = context.date.timeIntervalSince(transitionStart)
                 let rawProgress = reduceMotion ? 1.0 : (elapsed / NotchBeatWave.TRANSITION_DURATION_SECONDS)
-                let inColorSweep = !reduceMotion && rawProgress >= 0.0 && rawProgress < 1.0
-                let inEntryBurst = !reduceMotion && elapsed >= 0.0 && elapsed < entryBurstDuration
+                let inColorSweep = !reduceMotion && !isGlowPulse && rawProgress >= 0.0 && rawProgress < 1.0
+                let inEntryBurst = !reduceMotion && !isGlowPulse && elapsed >= 0.0 && elapsed < entryBurstDuration
                 let sweepFront = inColorSweep
                     ? NotchBeatWave.transitionFront(forProgress: rawProgress)
                     : 1.0
-                let sweep = NotchColorSweep(front: sweepFront)
+                let sweep = NotchColorSweep(front: sweepFront, direction: waveDirection)
                 let waveLayers = pulseCount > 1 ? NotchBeatWave.BURST_LAYERS : NotchBeatWave.LAYERS
 
                 Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
                     let fullPath = shape.path(in: CGRect(origin: .zero, size: size))
 
-                    // 1. Outgoing color on outer regions not yet reached by the incoming wave
+                    // Full-stroke breathing glow pulse (Low Battery / Charging Stall)
+                    if isGlowPulse {
+                        let factor = reduceMotion
+                            ? 0.85
+                            : NotchBeatWave.glowPulseFactor(elapsed: max(0.0, elapsed), period: period)
+                        let minCore = isUrgent ? 0.34 : 0.28
+                        let coreOpacity = minCore + (1.0 - minCore) * factor
+                        let glowOpacity = (isUrgent ? 0.14 : 0.10) + (isUrgent ? 0.72 : 0.56) * factor
+                        let glowBlur = strokeStyle.beatGlowBlur(baseBlur: isUrgent ? 3.2 : 2.6)
+                        _strokeFullGlowPulse(
+                            fullPath,
+                            in: &graphics,
+                            color: incomingColor,
+                            style: strokeStyle,
+                            coreOpacity: coreOpacity,
+                            glowOpacity: glowOpacity,
+                            glowBlur: glowBlur,
+                            factor: factor
+                        )
+                        return
+                    }
+
+                    // 1. Outgoing color on regions not yet reached by the incoming wave
                     if inColorSweep, let outgoingColor, outgoingOpacity > 0.01 {
                         let outBaseCore = (outgoingPulsing ? 0.34 : 0.85) * outgoingOpacity
                         let outBaseGlow = (outgoingPulsing ? 0.10 : 0.20) * outgoingOpacity
-                        for range in sweep.outerRanges {
+                        for range in sweep.outgoingRanges {
                             let arc = fullPath.trimmedPath(from: range.lowerBound, to: range.upperBound)
                             _strokeArc(
                                 arc,
@@ -153,12 +200,12 @@ struct NotchOverlayView: View {
                         }
                     }
 
-                    // 2. Incoming color on the inner region swept outward from center
-                    if let innerRange = sweep.innerRange {
+                    // 2. Incoming color on the region swept outward or inward
+                    for incomingRange in sweep.incomingRanges {
                         let useDimBase = shouldBeat || pulseCount > 1
                         let inBaseCore = useDimBase ? (isUrgent ? 0.32 : 0.38) : 0.85
                         let inBaseGlow = useDimBase ? 0.10 : 0.20
-                        let arc = fullPath.trimmedPath(from: innerRange.lowerBound, to: innerRange.upperBound)
+                        let arc = fullPath.trimmedPath(from: incomingRange.lowerBound, to: incomingRange.upperBound)
                         _strokeArc(
                             arc,
                             in: &graphics,
@@ -169,12 +216,15 @@ struct NotchOverlayView: View {
                         )
                     }
 
-                    // 3. Entry color-sweep highlight or rapid multi-pulse entry burst
+                    // 3. Entry color-sweep highlight or multi-pulse entry burst (outward or inward)
                     if inEntryBurst {
                         if pulseCount > 1 {
                             let burstCenters = NotchBeatWave.burstWaveCenters(
                                 burstElapsed: elapsed,
-                                pulseCount: pulseCount
+                                pulseCount: pulseCount,
+                                direction: waveDirection,
+                                staggerSeconds: burstStagger,
+                                waveDurationSeconds: burstWaveDuration
                             )
                             for waveCenter in burstCenters {
                                 _strokeBeatWave(
@@ -191,13 +241,14 @@ struct NotchOverlayView: View {
                             }
                         } else if inColorSweep {
                             let fadeNearTip = 1.0 - max(0.0, (sweepFront - 0.78) / 0.22)
+                            let wavePosition = waveDirection == .inward ? (1.0 - sweepFront) : sweepFront
                             _strokeBeatWave(
                                 fullPath: fullPath,
                                 in: &graphics,
                                 color: incomingColor,
                                 style: strokeStyle,
                                 layers: waveLayers,
-                                waveCenter: sweepFront,
+                                waveCenter: wavePosition,
                                 coreGain: 0.98 * fadeNearTip,
                                 glowGain: 1.20 * fadeNearTip,
                                 glowBlur: 2.0
@@ -206,14 +257,18 @@ struct NotchOverlayView: View {
                         return
                     }
 
-                    // 4. Ongoing symmetrical center-outward beat (single or multi-wave burst) for pulsing signals
+                    // 4. Ongoing symmetrical beat (single or multi-wave burst) for pulsing signals
                     guard shouldBeat else { return }
                     if let cutoff = suppressBeatsAfterDate, context.date >= cutoff {
                         return
                     }
 
                     if pulseCount > 1 {
-                        let activeDuration = NotchBeatWave.burstActiveDuration(pulseCount: pulseCount)
+                        let activeDuration = NotchBeatWave.burstActiveDuration(
+                            pulseCount: pulseCount,
+                            staggerSeconds: burstStagger,
+                            waveDurationSeconds: burstWaveDuration
+                        )
                         let effectivePeriod = max(period, activeDuration + 0.35)
                         let restDuration = effectivePeriod - activeDuration
                         let postEntryElapsed = max(0.0, elapsed - entryBurstDuration)
@@ -223,7 +278,10 @@ struct NotchOverlayView: View {
                         let burstElapsed = cycleOffset - restDuration
                         let centers = NotchBeatWave.burstWaveCenters(
                             burstElapsed: burstElapsed,
-                            pulseCount: pulseCount
+                            pulseCount: pulseCount,
+                            direction: waveDirection,
+                            staggerSeconds: burstStagger,
+                            waveDurationSeconds: burstWaveDuration
                         )
                         for waveCenter in centers {
                             _strokeBeatWave(
@@ -266,15 +324,15 @@ struct NotchOverlayView: View {
                 .opacity(currentOpacity)
             }
 
-            // Hover status pill tucked cleanly beneath the notch
+            // Status pill tucked cleanly beneath the notch (on hover, or automatically for Amber/Red alerts)
             _hoverPill(for: resolvedSignal)
                 .padding(.top, geometry.notchRect.height + 7)
-                .opacity(hoverMonitor.isHovering ? 1 : 0)
-                .offset(y: hoverMonitor.isHovering ? 0 : -6)
-                .scaleEffect(hoverMonitor.isHovering ? 1 : 0.92, anchor: .top)
+                .opacity(shouldShowPill ? 1 : 0)
+                .offset(y: shouldShowPill ? 0 : -6)
+                .scaleEffect(shouldShowPill ? 1 : 0.92, anchor: .top)
                 .animation(
                     _reduceMotion ? .none : .easeOut(duration: 0.16),
-                    value: hoverMonitor.isHovering
+                    value: shouldShowPill
                 )
         }
         .frame(width: geometry.panelFrame.width, height: geometry.panelFrame.height, alignment: .top)
@@ -325,6 +383,21 @@ struct NotchOverlayView: View {
             _setSignalOpacityImmediately(opacity)
             return
 
+        case .glowPulse:
+            _suppressBeatsAfterDate = nil
+            _outgoingColor = nil
+            _outgoingPulsing = false
+            _outgoingOpacity = 0.0
+            _isTransitioning = false
+            if newIdentity != _renderedIdentity {
+                _renderedIdentity = newIdentity
+                _transitionStartDate = .now
+            }
+            withAnimation(_reduceMotion ? .none : .easeOut(duration: 0.25)) {
+                _signalOpacity = 1.0
+            }
+            return
+
         case .sweepThenFade, .pulse:
             break
         }
@@ -332,7 +405,11 @@ struct NotchOverlayView: View {
         let entryBurstDuration = newIdentity.behavior.pulseCount > 1
             ? max(
                 NotchBeatWave.TRANSITION_DURATION_SECONDS,
-                NotchBeatWave.burstActiveDuration(pulseCount: newIdentity.behavior.pulseCount)
+                NotchBeatWave.burstActiveDuration(
+                    pulseCount: newIdentity.behavior.pulseCount,
+                    staggerSeconds: newIdentity.behavior.burstStaggerSeconds,
+                    waveDurationSeconds: newIdentity.behavior.burstWaveDurationSeconds
+                )
             )
             : NotchBeatWave.TRANSITION_DURATION_SECONDS
 
@@ -357,7 +434,7 @@ struct NotchOverlayView: View {
             _outgoingPulsing = false
             _outgoingOpacity = 0.0
 
-            if case .sweepThenFade(let holdSeconds, let fadeOutSeconds, _) = newIdentity.behavior,
+            if case .sweepThenFade(let holdSeconds, let fadeOutSeconds, _, _, _, _) = newIdentity.behavior,
                _signalOpacity > 0.01 {
                 await _holdAndFadeOut(holdSeconds: holdSeconds, fadeOutSeconds: fadeOutSeconds)
             }
@@ -417,7 +494,7 @@ struct NotchOverlayView: View {
             _outgoingOpacity = 0.0
         }
 
-        if case .sweepThenFade(let holdSeconds, let fadeOutSeconds, _) = newIdentity.behavior {
+        if case .sweepThenFade(let holdSeconds, let fadeOutSeconds, _, _, _, _) = newIdentity.behavior {
             await _holdAndFadeOut(holdSeconds: holdSeconds, fadeOutSeconds: fadeOutSeconds)
         }
     }
@@ -440,6 +517,59 @@ struct NotchOverlayView: View {
         withTransaction(transaction) {
             _signalOpacity = value
         }
+    }
+
+    private func _strokeFullGlowPulse(
+        _ fullPath: Path,
+        in graphics: inout GraphicsContext,
+        color: Color,
+        style: NotchStrokeStyle,
+        coreOpacity: Double,
+        glowOpacity: Double,
+        glowBlur: CGFloat,
+        factor: Double
+    ) {
+        if style.isGlowEnabled {
+            let scaledGlow = min(1.0, glowOpacity * style.glowOpacityScale)
+            if scaledGlow > 0.001 {
+                // Wide outer breathing halo
+                graphics.drawLayer { outerHalo in
+                    outerHalo.opacity = scaledGlow * 0.72
+                    outerHalo.addFilter(.blur(radius: glowBlur * (1.0 + 0.45 * factor)))
+                    outerHalo.stroke(
+                        fullPath,
+                        with: .color(color),
+                        style: StrokeStyle(
+                            lineWidth: style.beatGlowLineWidth * (1.15 + 0.45 * factor),
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+                }
+
+                // Tight inner luminous glow
+                graphics.drawLayer { innerGlow in
+                    innerGlow.opacity = scaledGlow
+                    innerGlow.addFilter(.blur(radius: style.baseGlowBlur))
+                    innerGlow.stroke(
+                        fullPath,
+                        with: .color(color),
+                        style: StrokeStyle(
+                            lineWidth: style.baseGlowLineWidth,
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+                }
+            }
+        }
+
+        let dynamicCoreWidth = style.coreLineWidth + (style.beatCoreLineWidth - style.coreLineWidth) * factor
+        graphics.stroke(
+            fullPath,
+            with: .color(color.opacity(coreOpacity)),
+            style: StrokeStyle(lineWidth: dynamicCoreWidth, lineCap: .round, lineJoin: .round)
+        )
     }
 
     private func _strokeArc(
@@ -534,24 +664,26 @@ struct NotchOverlayView: View {
                 .frame(width: 6, height: 6)
                 .shadow(color: pillColor.opacity(0.75), radius: 3)
 
-            Text(primary.text)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .lineLimit(1)
-
-            if let secondary = signal.secondaryPillText {
-                Text("·")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.4))
-
-                Text(secondary)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
+            ForEach(Array(signal.pillItems.enumerated()), id: \.element.slot) { index, item in
+                HStack(spacing: 5) {
+                    if index > 0 {
+                        Text("·")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                    Text(item.text)
+                        .font(.system(size: 11, weight: index == 0 ? .semibold : .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(index == 0 ? .white : .white.opacity(0.72))
+                        .lineLimit(1)
+                }
+                .transition(.opacity)
             }
         }
+        .animation(
+            _reduceMotion ? .none : .spring(response: 0.4, dampingFraction: 0.82),
+            value: signal.pillItems.map(\.slot)
+        )
         .padding(.horizontal, 9)
         .padding(.vertical, 3.5)
         .background {
