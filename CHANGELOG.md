@@ -4,11 +4,14 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-10
+
 ### Added
 - **Expanding Notch Alerts for AI Agents:** When an AI assistant needs your attention, finishes a task, or hits an error, a compact interactive card grows smoothly out of the notch with priority queueing ("Needs you" interrupts "Finished"), hover-to-hold, flick-up to dismiss, and click-to-focus on the agent window.
 - **Direct Herdr Monitoring (No Mod Needed):** Automatically watches running Herdr terminals (local and remote) via `hc events`, extracts the question or reply summary, and retracts alerts when you answer or move on.
 - **Cursor Hooks & Richer CLI Alerts:** Added one-click hook installation for **Cursor** (`~/.cursor/hooks.json`) alongside Claude Code, Gemini CLI, Antigravity, and Codex, plus `--message`, `--space`, and `--tab` flags on `notchctl`.
 - **Alert Sounds, Settings & Liquid Glass Accents:** Configure visibility, display duration, custom macOS notification sounds, volume, mute, live previews, and optional Liquid Glass alert accents (macOS 26+) inside **Settings → AI Agents**.
+- **Smart Notch Signal Queue & Priority Order:** Preempted one-shot notch pulses queue cleanly behind higher-priority signals and support customizable signal priority ordering.
 
 ### Behavior
 - Expanding notch alerts automatically hide during fullscreen apps and videos, matching the ambient notch hairline.
