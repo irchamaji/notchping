@@ -41,8 +41,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         controller.start()
 
+        musicBeatMonitor.updateTuning(settings.musicBeatTuning)
         settings.onMusicBeatEnabledChange = { [weak self] enabled in
             self?.musicBeatMonitor.setEnabled(enabled)
+        }
+        settings.onMusicBeatTuningChange = { [weak self] tuning in
+            self?.musicBeatMonitor.updateTuning(tuning)
         }
         if settings.musicBeatEnabled {
             musicBeatMonitor.start()

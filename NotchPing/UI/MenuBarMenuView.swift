@@ -65,6 +65,13 @@ struct MenuBarMenuView: View {
             set: { settings.musicBeatEnabled = $0 }
         ))
 
+        if settings.musicBeatEnabled {
+            Toggle("Music Focus Mode", isOn: Binding(
+                get: { settings.musicFocusMode },
+                set: { settings.musicFocusMode = $0 }
+            ))
+        }
+
         Button(monitor.isPaused ? "Resume" : "Pause") {
             monitor.togglePause()
         }

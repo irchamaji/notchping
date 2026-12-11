@@ -227,14 +227,16 @@ enum NotchPulseRenderer {
         )
     }
 
-    static let MUSIC_BEAT_COLOR = Color(red: 0.78, green: 0.42, blue: 1.0)
-
-    /// Draws one outward wave per recent music beat, radiating from the notch center to both wing tips.
+    /// Draws one outward wave per recent music beat, coloring each beat along the bass → treble
+    /// frequency gradient and scaling glow intensity & blur radius directly by beat amplitude.
     static func drawMusicBeats(
         fullPath: Path,
         in graphics: inout GraphicsContext,
         date: Date,
         beats: [MusicBeat],
+        lowColor: MusicBeatRGB,
+        highColor: MusicBeatRGB,
+        amplitudeGlowScale: Double,
         strokeStyle: NotchStrokeStyle
     ) {
         for beat in beats {
@@ -243,17 +245,40 @@ enum NotchPulseRenderer {
             let normalized = elapsed / MusicBeatMonitor.BEAT_LIFETIME
             let eased = 1.0 - pow(1.0 - normalized, 1.6)
             let fade = 1.0 - normalized * normalized
-            let gain = (0.9 + 0.9 * beat.strength) * fade
+            let amp = min(1.0, max(0.0, beat.amplitude))
+            let glowFactor = amp * amplitudeGlowScale
+            let beatColor = MusicBeatRGB.lerp(lowColor, highColor, t: beat.frequencyPosition).swiftUIColor
+
+            // Amplitude-driven full-notch soft bloom on punchy beats
+            if strokeStyle.isGlowEnabled, glowFactor > 0.2 {
+                let bloomOpacity = min(0.55, glowFactor * 0.26 * fade * strokeStyle.glowOpacityScale)
+                if bloomOpacity > 0.005 {
+                    graphics.drawLayer { bloom in
+                        bloom.opacity = bloomOpacity
+                        bloom.addFilter(.blur(radius: strokeStyle.beatGlowBlur(baseBlur: CGFloat(1.6 + 2.8 * glowFactor))))
+                        bloom.stroke(
+                            fullPath,
+                            with: .color(beatColor),
+                            style: StrokeStyle(
+                                lineWidth: strokeStyle.beatGlowLineWidth * CGFloat(0.9 + 0.55 * glowFactor),
+                                lineCap: .round,
+                                lineJoin: .round
+                            )
+                        )
+                    }
+                }
+            }
+
             _strokeBeatWave(
                 fullPath: fullPath,
                 in: &graphics,
-                color: MUSIC_BEAT_COLOR,
+                color: beatColor,
                 style: strokeStyle,
                 layers: NotchBeatWave.BURST_LAYERS,
                 waveCenter: -0.22 + eased * 1.5,
-                coreGain: gain * 1.6,
-                glowGain: gain * 1.4,
-                glowBlur: 2.2
+                coreGain: (0.75 + 1.35 * amp) * fade,
+                glowGain: (0.35 + 2.15 * glowFactor) * fade,
+                glowBlur: CGFloat(1.0 + 3.2 * glowFactor)
             )
         }
     }

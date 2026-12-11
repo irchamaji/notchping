@@ -30,6 +30,9 @@ struct NotchOverlayView: View {
         if hoverMonitor.isHovering {
             return true
         }
+        if settings.musicBeatEnabled && settings.musicFocusMode {
+            return false
+        }
         return settings.shouldAutoShowPill(for: signal)
     }
 
@@ -97,7 +100,9 @@ struct NotchOverlayView: View {
         let activeBehavior = renderedIdentity.behavior
         let isPreviewing = _previewStrokeOpacity > 0.01
         let hideForExpandedPulse = coordinator.isExpandingAlertActive && settings.expandingAlertPulseEnabled
-        let currentOpacity = hideForExpandedPulse
+        let musicFocusActive = settings.musicBeatEnabled && settings.musicFocusMode
+        let hideOtherPulses = hideForExpandedPulse || musicFocusActive
+        let currentOpacity = hideOtherPulses
             ? 0.0
             : max(coordinator.signalOpacity, _hoverStrokeOpacity, _previewStrokeOpacity)
         let pulseState = NotchPulseRenderState(
@@ -121,7 +126,7 @@ struct NotchOverlayView: View {
             TimelineView(
                 .animation(
                     minimumInterval: 1.0 / 60.0,
-                    paused: !pulseState.isAnimating || hideForExpandedPulse
+                    paused: !pulseState.isAnimating || hideOtherPulses
                 )
             ) { context in
                 Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
@@ -137,8 +142,13 @@ struct NotchOverlayView: View {
                 .opacity(currentOpacity)
             }
 
-            if settings.musicBeatEnabled, !_reduceMotion, !hideForExpandedPulse {
+            if (settings.musicBeatEnabled || !musicBeatMonitor.recentBeats.isEmpty),
+               !_reduceMotion,
+               !hideForExpandedPulse {
                 let beats = musicBeatMonitor.recentBeats
+                let lowColor = settings.musicLowColor
+                let highColor = settings.musicHighColor
+                let glowScale = settings.musicAmplitudeGlowScale
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: beats.isEmpty)) { context in
                     Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
                         let fullPath = shape.path(in: CGRect(origin: .zero, size: size))
@@ -147,6 +157,9 @@ struct NotchOverlayView: View {
                             in: &graphics,
                             date: context.date,
                             beats: beats,
+                            lowColor: lowColor,
+                            highColor: highColor,
+                            amplitudeGlowScale: glowScale,
                             strokeStyle: strokeStyle
                         )
                     }

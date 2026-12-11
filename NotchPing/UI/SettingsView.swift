@@ -33,6 +33,7 @@ struct SettingsView: View {
         case ping
         case aiAgents
         case battery
+        case music
         case updates
 
         var id: String { rawValue }
@@ -45,6 +46,7 @@ struct SettingsView: View {
             case .ping: "Ping"
             case .aiAgents: "AI Agents"
             case .battery: "Battery"
+            case .music: "Music"
             case .updates: "Updates"
             }
         }
@@ -57,6 +59,7 @@ struct SettingsView: View {
             case .ping: "ICMP latency target and interval"
             case .aiAgents: "Hooks, expanding alerts & active sessions"
             case .battery: "Charging milestones, low battery & stall alerts"
+            case .music: "Beat pulse, frequency color gradient & focus mode"
             case .updates: "Sparkle automatic updates"
             }
         }
@@ -69,6 +72,7 @@ struct SettingsView: View {
             case .ping: "waveform.path.ecg"
             case .aiAgents: "sparkles"
             case .battery: "battery.100percent.bolt"
+            case .music: "music.note"
             case .updates: "arrow.triangle.2.circlepath"
             }
         }
@@ -166,6 +170,11 @@ struct SettingsView: View {
                         .battery,
                         badgeText: _batteryBadgeText,
                         badgeColor: _batteryBadgeColor
+                    )
+                    _sidebarRow(
+                        .music,
+                        badgeText: _musicBadgeText,
+                        badgeColor: _musicBadgeColor
                     )
                 }
 
@@ -274,6 +283,7 @@ struct SettingsView: View {
                 monitor: monitor,
                 agentMonitor: agentMonitor,
                 batteryMonitor: batteryMonitor,
+                musicBeatMonitor: musicBeatMonitor,
                 settings: settings,
                 pingColor: _pingStatusColor,
                 onSelectPane: { router.selectedPane = $0 }
@@ -285,7 +295,6 @@ struct SettingsView: View {
         case .appearance:
             _AppearanceSettingsPane(
                 settings: settings,
-                musicBeatMonitor: musicBeatMonitor,
                 onTriggerPreview: _triggerAppearancePreview
             )
 
@@ -309,6 +318,12 @@ struct SettingsView: View {
         case .battery:
             BatterySettingsView(
                 batteryMonitor: batteryMonitor,
+                settings: settings
+            )
+
+        case .music:
+            MusicSettingsView(
+                musicBeatMonitor: musicBeatMonitor,
                 settings: settings
             )
 
@@ -367,6 +382,18 @@ struct SettingsView: View {
             }
             return nil
         }
+    }
+
+    private var _musicBadgeText: String? {
+        guard settings.musicBeatEnabled else { return nil }
+        if settings.musicFocusMode { return "Focus" }
+        return nil
+    }
+
+    private var _musicBadgeColor: Color? {
+        guard settings.musicBeatEnabled else { return nil }
+        if musicBeatMonitor.errorMessage != nil { return .orange }
+        return settings.musicLowColor.swiftUIColor
     }
 
     private func _triggerAppearancePreview() {
@@ -443,6 +470,7 @@ private struct _OverviewSettingsPane: View {
     let monitor: PingMonitor
     let agentMonitor: AgentMonitor
     let batteryMonitor: BatteryMonitor
+    let musicBeatMonitor: MusicBeatMonitor
     let settings: AppSettings
     let pingColor: Color
     let onSelectPane: (SettingsView.SettingsPane) -> Void
@@ -539,6 +567,25 @@ private struct _OverviewSettingsPane: View {
                     }
                     .controlSize(.small)
                 }
+
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(_musicDotColor)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Music")
+                            .font(.headline)
+                        Text(_musicSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Configure") {
+                        onSelectPane(.music)
+                    }
+                    .controlSize(.small)
+                }
             }
         }
         .formStyle(.grouped)
@@ -581,6 +628,19 @@ private struct _OverviewSettingsPane: View {
             }
             return .secondary
         }
+    }
+
+    private var _musicDotColor: Color {
+        guard settings.musicBeatEnabled else { return .secondary }
+        if musicBeatMonitor.errorMessage != nil { return .orange }
+        return settings.musicLowColor.swiftUIColor
+    }
+
+    private var _musicSubtitle: String {
+        guard settings.musicBeatEnabled else { return "Disabled" }
+        if musicBeatMonitor.errorMessage != nil { return "Permission required" }
+        if settings.musicFocusMode { return "Focus Mode · Other pulses hidden" }
+        return musicBeatMonitor.isRunning ? "Listening to system audio" : "Starting…"
     }
 }
 
@@ -890,7 +950,6 @@ private struct _PingSettingsPane: View {
 
 private struct _AppearanceSettingsPane: View {
     @Bindable var settings: AppSettings
-    let musicBeatMonitor: MusicBeatMonitor
     let onTriggerPreview: () -> Void
 
     var body: some View {
@@ -940,25 +999,6 @@ private struct _AppearanceSettingsPane: View {
                         .font(.caption)
                     }
                 }
-            }
-
-            Section {
-                Toggle("Pulse to Music Beat", isOn: $settings.musicBeatEnabled)
-                if settings.musicBeatEnabled {
-                    if let error = musicBeatMonitor.errorMessage {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    } else {
-                        Text(musicBeatMonitor.isRunning ? "Listening to system audio" : "Starting…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } header: {
-                Text("Music Beat Pulse")
-            } footer: {
-                Text("Pulses the notch outline to the bass of whatever is playing. Audio is analyzed live and never recorded.")
             }
 
             Section("Preview Colors While Adjusting") {

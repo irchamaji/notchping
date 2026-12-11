@@ -23,6 +23,13 @@ final class AppSettings {
     private static let AI_AGENTS_ENABLED_KEY = "notchping.aiAgentsEnabled"
     private static let BATTERY_ENABLED_KEY = "notchping.batteryEnabled"
     private static let MUSIC_BEAT_ENABLED_KEY = "notchping.musicBeatEnabled"
+    private static let MUSIC_FOCUS_MODE_KEY = "notchping.musicFocusMode"
+    private static let MUSIC_CUTOFF_HZ_KEY = "notchping.musicCutoffHz"
+    private static let MUSIC_THRESHOLD_KEY = "notchping.musicThreshold"
+    private static let MUSIC_MIN_LEVEL_DB_KEY = "notchping.musicMinLevelDB"
+    private static let MUSIC_AMPLITUDE_GLOW_SCALE_KEY = "notchping.musicAmplitudeGlowScale"
+    private static let MUSIC_LOW_COLOR_KEY = "notchping.musicLowColor"
+    private static let MUSIC_HIGH_COLOR_KEY = "notchping.musicHighColor"
     private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
     private static let AUTO_SHOW_PILL_SIGNAL_KINDS_KEY = "notchping.autoShowPillSignalKinds"
     private static let AGENT_ALERTS_ENABLED_KEY = "notchping.agentAlertsEnabled"
@@ -62,7 +69,99 @@ final class AppSettings {
         }
     }
 
+    /// Suppresses all other notch pulses (Ping, AI Agents, Battery) while Music Beat is enabled.
+    var musicFocusMode: Bool {
+        didSet {
+            _defaults.set(musicFocusMode, forKey: Self.MUSIC_FOCUS_MODE_KEY)
+        }
+    }
+
+    /// Low-pass cutoff frequency (Hz) for beat onset detection.
+    var musicCutoffHz: Double {
+        didSet {
+            let clamped = Self.clamp(musicCutoffHz, to: MusicBeatTuning.CUTOFF_RANGE)
+            if abs(clamped - musicCutoffHz) > 0.0001 {
+                musicCutoffHz = clamped
+                return
+            }
+            _defaults.set(clamped, forKey: Self.MUSIC_CUTOFF_HZ_KEY)
+            onMusicBeatTuningChange?(musicBeatTuning)
+        }
+    }
+
+    /// Beat energy multiplier above recent average (`1.1...2.5`). Lower = more sensitive.
+    var musicThreshold: Double {
+        didSet {
+            let clamped = Self.clamp(musicThreshold, to: MusicBeatTuning.THRESHOLD_RANGE)
+            if abs(clamped - musicThreshold) > 0.0001 {
+                musicThreshold = clamped
+                return
+            }
+            _defaults.set(clamped, forKey: Self.MUSIC_THRESHOLD_KEY)
+            onMusicBeatTuningChange?(musicBeatTuning)
+        }
+    }
+
+    /// Amplitude gate in dBFS (`-60...-15`). Beats quieter than this are ignored.
+    var musicMinLevelDB: Double {
+        didSet {
+            let clamped = Self.clamp(musicMinLevelDB, to: MusicBeatTuning.MIN_LEVEL_RANGE)
+            if abs(clamped - musicMinLevelDB) > 0.0001 {
+                musicMinLevelDB = clamped
+                return
+            }
+            _defaults.set(clamped, forKey: Self.MUSIC_MIN_LEVEL_DB_KEY)
+            onMusicBeatTuningChange?(musicBeatTuning)
+        }
+    }
+
+    /// Controls how strongly beat amplitude amplifies notch glow opacity and blur radius.
+    var musicAmplitudeGlowScale: Double {
+        didSet {
+            let clamped = Self.clamp(musicAmplitudeGlowScale, to: MusicBeatTuning.GLOW_SCALE_RANGE)
+            if abs(clamped - musicAmplitudeGlowScale) > 0.0001 {
+                musicAmplitudeGlowScale = clamped
+                return
+            }
+            _defaults.set(clamped, forKey: Self.MUSIC_AMPLITUDE_GLOW_SCALE_KEY)
+            onMusicBeatTuningChange?(musicBeatTuning)
+        }
+    }
+
+    /// Gradient start color for lowest frequencies (bass).
+    var musicLowColor: MusicBeatRGB {
+        didSet {
+            _defaults.set(musicLowColor.encodedString, forKey: Self.MUSIC_LOW_COLOR_KEY)
+        }
+    }
+
+    /// Gradient end color for highest frequencies (treble).
+    var musicHighColor: MusicBeatRGB {
+        didSet {
+            _defaults.set(musicHighColor.encodedString, forKey: Self.MUSIC_HIGH_COLOR_KEY)
+        }
+    }
+
+    var musicBeatTuning: MusicBeatTuning {
+        MusicBeatTuning(
+            cutoffHz: musicCutoffHz,
+            threshold: musicThreshold,
+            minLevelDB: musicMinLevelDB,
+            amplitudeGlowScale: musicAmplitudeGlowScale
+        )
+    }
+
+    var isDefaultMusicSettings: Bool {
+        abs(musicCutoffHz - MusicBeatTuning.DEFAULT.cutoffHz) < 0.01
+            && abs(musicThreshold - MusicBeatTuning.DEFAULT.threshold) < 0.001
+            && abs(musicMinLevelDB - MusicBeatTuning.DEFAULT.minLevelDB) < 0.01
+            && abs(musicAmplitudeGlowScale - MusicBeatTuning.DEFAULT.amplitudeGlowScale) < 0.001
+            && musicLowColor == MusicGradientPreset.neon.lowColor
+            && musicHighColor == MusicGradientPreset.neon.highColor
+    }
+
     @ObservationIgnored var onMusicBeatEnabledChange: ((Bool) -> Void)?
+    @ObservationIgnored var onMusicBeatTuningChange: ((MusicBeatTuning) -> Void)?
 
     var batteryEnabled: Bool {
         didSet {
@@ -256,6 +355,57 @@ final class AppSettings {
         }
 
         self.musicBeatEnabled = defaults.bool(forKey: Self.MUSIC_BEAT_ENABLED_KEY)
+        self.musicFocusMode = defaults.bool(forKey: Self.MUSIC_FOCUS_MODE_KEY)
+
+        if defaults.object(forKey: Self.MUSIC_CUTOFF_HZ_KEY) == nil {
+            self.musicCutoffHz = MusicBeatTuning.DEFAULT.cutoffHz
+        } else {
+            self.musicCutoffHz = Self.clamp(
+                defaults.double(forKey: Self.MUSIC_CUTOFF_HZ_KEY),
+                to: MusicBeatTuning.CUTOFF_RANGE
+            )
+        }
+
+        if defaults.object(forKey: Self.MUSIC_THRESHOLD_KEY) == nil {
+            self.musicThreshold = MusicBeatTuning.DEFAULT.threshold
+        } else {
+            self.musicThreshold = Self.clamp(
+                defaults.double(forKey: Self.MUSIC_THRESHOLD_KEY),
+                to: MusicBeatTuning.THRESHOLD_RANGE
+            )
+        }
+
+        if defaults.object(forKey: Self.MUSIC_MIN_LEVEL_DB_KEY) == nil {
+            self.musicMinLevelDB = MusicBeatTuning.DEFAULT.minLevelDB
+        } else {
+            self.musicMinLevelDB = Self.clamp(
+                defaults.double(forKey: Self.MUSIC_MIN_LEVEL_DB_KEY),
+                to: MusicBeatTuning.MIN_LEVEL_RANGE
+            )
+        }
+
+        if defaults.object(forKey: Self.MUSIC_AMPLITUDE_GLOW_SCALE_KEY) == nil {
+            self.musicAmplitudeGlowScale = MusicBeatTuning.DEFAULT.amplitudeGlowScale
+        } else {
+            self.musicAmplitudeGlowScale = Self.clamp(
+                defaults.double(forKey: Self.MUSIC_AMPLITUDE_GLOW_SCALE_KEY),
+                to: MusicBeatTuning.GLOW_SCALE_RANGE
+            )
+        }
+
+        if let rawLow = defaults.string(forKey: Self.MUSIC_LOW_COLOR_KEY),
+           let decoded = MusicBeatRGB(encodedString: rawLow) {
+            self.musicLowColor = decoded
+        } else {
+            self.musicLowColor = MusicGradientPreset.neon.lowColor
+        }
+
+        if let rawHigh = defaults.string(forKey: Self.MUSIC_HIGH_COLOR_KEY),
+           let decoded = MusicBeatRGB(encodedString: rawHigh) {
+            self.musicHighColor = decoded
+        } else {
+            self.musicHighColor = MusicGradientPreset.neon.highColor
+        }
 
         if defaults.object(forKey: Self.BATTERY_ENABLED_KEY) == nil {
             self.batteryEnabled = true
@@ -388,6 +538,20 @@ final class AppSettings {
     func resetAppearance() {
         strokeWidth = Self.DEFAULT_STROKE_WIDTH
         glowIntensity = Self.DEFAULT_GLOW_INTENSITY
+    }
+
+    func resetMusicSettings() {
+        musicCutoffHz = MusicBeatTuning.DEFAULT.cutoffHz
+        musicThreshold = MusicBeatTuning.DEFAULT.threshold
+        musicMinLevelDB = MusicBeatTuning.DEFAULT.minLevelDB
+        musicAmplitudeGlowScale = MusicBeatTuning.DEFAULT.amplitudeGlowScale
+        musicLowColor = MusicGradientPreset.neon.lowColor
+        musicHighColor = MusicGradientPreset.neon.highColor
+    }
+
+    func applyMusicGradientPreset(_ preset: MusicGradientPreset) {
+        musicLowColor = preset.lowColor
+        musicHighColor = preset.highColor
     }
 
     func moveSignalPriority(dragged: NotchSignalKind, to target: NotchSignalKind) {
