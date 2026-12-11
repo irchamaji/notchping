@@ -4,6 +4,11 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-11
+
+### Added
+- **Music Beat Pulse:** Toggle from the menu bar or **Settings → Appearance** to pulse the notch outline to the bass of whatever audio your Mac is playing. Uses system-audio capture (requires **Screen & System Audio Recording** permission); audio is analyzed live and never recorded.
+
 ## [1.4.2] - 2026-12-11
 
 ### Added
