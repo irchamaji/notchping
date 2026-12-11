@@ -4,6 +4,15 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-11
+
+### Added
+- **Raw Hardware Battery Precision (`AppleSmartBattery`):** Reads `AppleRawCurrentCapacity` and `AppleRawMaxCapacity` mAh values directly via `IOKit` to display 4-decimal raw pack percentages in **Settings → Battery** and detect micro-charge progress during trickle charging.
+- **Music Beat Pulse:** Optional system-audio beat detector (`ScreenCaptureKit`) in **Appearance** and the menu bar that pulses the notch outline in sync with music bass without recording audio.
+
+### Changed
+- **Not Charging Stall Thresholds:** Increased charging stall detection to **10 minutes** (Amber warning) and **15 minutes** (Red critical), with micro-mAh trickle increments resetting the timer cleanly near full charge.
+
 ## [1.4.1] - 2026-12-10
 
 ### Added
