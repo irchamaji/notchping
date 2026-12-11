@@ -1,10 +1,11 @@
 import Foundation
+import IOKit
 import IOKit.ps
 import Observation
 import OSLog
 
-/// Event-driven macOS battery monitor backed by `IOKit.ps` notifications plus a lightweight
-/// stall-check timer so 5m/10m "not charging" alerts fire promptly without polling.
+/// Event-driven macOS battery monitor backed by `IOKit.ps` notifications and `AppleSmartBattery`
+/// raw mAh capacity readings, plus a lightweight stall-check timer for 10m/15m alerts.
 @Observable
 final class BatteryMonitor {
     private static let _logger = Logger(subsystem: "dev.ircham.NotchPing", category: "BatteryMonitor")
@@ -39,6 +40,18 @@ final class BatteryMonitor {
             return "\(stateWord) · \(snapshot.percentage)%"
         }
         return "On Battery · \(snapshot.percentage)%"
+    }
+
+    /// High-resolution raw charge readout (`0.0000% · current / max mAh`) for Settings diagnostics.
+    var preciseChargeSummary: String? {
+        guard hasBattery,
+              let snapshot,
+              let precise = snapshot.precisePercentage,
+              let current = snapshot.rawCurrentCapacity,
+              let maxCap = snapshot.rawMaxCapacity else {
+            return nil
+        }
+        return String(format: "%.4f%% · %d / %d mAh", precise, current, maxCap)
     }
 
     func start() {
@@ -80,7 +93,7 @@ final class BatteryMonitor {
         _tickTask?.cancel()
         _tickTask = Task { [weak self] in
             while !Task.isCancelled {
-                // Sleep briefly when a one-shot burst is playing so it clears promptly; otherwise check every 15s for 5m/10m stall.
+                // Sleep briefly when a one-shot burst is playing so it clears promptly; otherwise check every 15s for 10m/15m stall and raw mAh updates.
                 let intervalSeconds: Double = {
                     guard let self else { return 15.0 }
                     return self.signalState.isOneShot ? 0.5 : 15.0
@@ -91,12 +104,16 @@ final class BatteryMonitor {
                     return
                 }
                 guard let self, !Task.isCancelled, self.isMonitoring else { return }
-                let updated = self._stateMachine.tick(now: .now)
-                if updated != self.signalState {
-                    self.signalState = updated
-                }
-                if self.activeMilestonePercentage != self._stateMachine.activeMilestonePercentage {
-                    self.activeMilestonePercentage = self._stateMachine.activeMilestonePercentage
+                if self.snapshot?.isPluggedIn == true, self.snapshot?.isFullyCharged == false {
+                    self._refreshFromPowerSources()
+                } else {
+                    let updated = self._stateMachine.tick(now: .now)
+                    if updated != self.signalState {
+                        self.signalState = updated
+                    }
+                    if self.activeMilestonePercentage != self._stateMachine.activeMilestonePercentage {
+                        self.activeMilestonePercentage = self._stateMachine.activeMilestonePercentage
+                    }
                 }
             }
         }
@@ -141,14 +158,42 @@ final class BatteryMonitor {
             let isCharging = (description[kIOPSIsChargingKey as String] as? Bool) ?? false
             let isCharged = (description[kIOPSIsChargedKey as String] as? Bool) ?? false
 
+            let rawCapacity = Self._readAppleSmartBatteryRawCapacity()
+
             return BatterySnapshot(
                 percentage: min(100, max(0, percentage)),
                 isPluggedIn: isPluggedIn,
                 isCharging: isCharging,
-                isFullyCharged: isCharged || percentage >= 100
+                isFullyCharged: isCharged || percentage >= 100,
+                rawCurrentCapacity: rawCapacity?.current,
+                rawMaxCapacity: rawCapacity?.max
             )
         }
 
         return nil
+    }
+
+    private static func _readAppleSmartBatteryRawCapacity() -> (current: Int, max: Int)? {
+        guard let matching = IOServiceMatching("AppleSmartBattery") else { return nil }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard service != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(service) }
+
+        var propertiesRef: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(service, &propertiesRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let properties = propertiesRef?.takeRetainedValue() as? [String: Any] else {
+            return nil
+        }
+
+        let batteryData = properties["BatteryData"] as? [String: Any]
+        let current = (properties["AppleRawCurrentCapacity"] as? Int)
+            ?? (batteryData?["AppleRawCurrentCapacity"] as? Int)
+        let maxCap = (properties["AppleRawMaxCapacity"] as? Int)
+            ?? (batteryData?["AppleRawMaxCapacity"] as? Int)
+
+        guard let current, let maxCap, maxCap > 0 else {
+            return nil
+        }
+        return (current, maxCap)
     }
 }

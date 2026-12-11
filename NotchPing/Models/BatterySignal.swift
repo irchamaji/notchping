@@ -1,14 +1,42 @@
 import Foundation
 
-/// Immutable point-in-time reading from macOS power sources (`IOKit.ps`).
+/// Immutable point-in-time reading from macOS power sources (`IOKit.ps` + `AppleSmartBattery`).
 nonisolated struct BatterySnapshot: Equatable, Sendable {
     let percentage: Int
     let isPluggedIn: Bool
     let isCharging: Bool
     let isFullyCharged: Bool
+    let rawCurrentCapacity: Int?
+    let rawMaxCapacity: Int?
+
+    init(
+        percentage: Int,
+        isPluggedIn: Bool,
+        isCharging: Bool,
+        isFullyCharged: Bool,
+        rawCurrentCapacity: Int? = nil,
+        rawMaxCapacity: Int? = nil
+    ) {
+        self.percentage = percentage
+        self.isPluggedIn = isPluggedIn
+        self.isCharging = isCharging
+        self.isFullyCharged = isFullyCharged
+        self.rawCurrentCapacity = rawCurrentCapacity
+        self.rawMaxCapacity = rawMaxCapacity
+    }
 
     var clampedPercentage: Int {
         min(100, max(0, percentage))
+    }
+
+    /// High-resolution percentage derived from `AppleRawCurrentCapacity / AppleRawMaxCapacity` when available.
+    var precisePercentage: Double? {
+        guard let current = rawCurrentCapacity,
+              let maxCap = rawMaxCapacity,
+              maxCap > 0 else {
+            return nil
+        }
+        return min(100.0, max(0.0, (Double(current) / Double(maxCap)) * 100.0))
     }
 }
 
@@ -21,7 +49,7 @@ nonisolated enum BatterySignalState: Equatable, Sendable {
     case chargingMilestone(percentage: Int, token: UInt64, startedAt: Date)
     /// Unplugged and battery is low (<= 20% amber, <= 10% red): full-stroke glow pulse.
     case lowBattery(percentage: Int, isCritical: Bool)
-    /// Plugged in (< 100%) with no percentage increase for >= 5m (amber) or >= 10m (red): full-stroke glow pulse.
+    /// Plugged in (< 100%) with no charge increase for >= 10m (amber) or >= 15m (red): full-stroke glow pulse.
     case chargingStalled(percentage: Int, stalledMinutes: Int, isCritical: Bool)
 
     var isOneShot: Bool {
@@ -52,8 +80,8 @@ nonisolated struct BatteryStateMachine: Sendable {
     static let MILESTONE_STEP = 5
     static let LOW_BATTERY_WARNING_THRESHOLD = 20
     static let LOW_BATTERY_CRITICAL_THRESHOLD = 10
-    static let STALL_WARNING_SECONDS: TimeInterval = 5 * 60
-    static let STALL_CRITICAL_SECONDS: TimeInterval = 10 * 60
+    static let STALL_WARNING_SECONDS: TimeInterval = 10 * 60
+    static let STALL_CRITICAL_SECONDS: TimeInterval = 15 * 60
     static let CHARGING_STARTED_EXPIRY_SECONDS: TimeInterval = 4.2
     static let CHARGING_MILESTONE_EXPIRY_SECONDS: TimeInterval = 5.2
 
@@ -62,6 +90,7 @@ nonisolated struct BatteryStateMachine: Sendable {
     /// Non-nil only while charging and the battery remains on the exact 5% milestone percentage.
     private(set) var activeMilestonePercentage: Int?
     private(set) var stallReferencePercentage: Int?
+    private(set) var stallReferenceRawCapacity: Int?
     private(set) var stallReferenceDate: Date?
 
     private var _lastMilestoneTriggered: Int?
@@ -74,7 +103,9 @@ nonisolated struct BatteryStateMachine: Sendable {
             percentage: snapshot.clampedPercentage,
             isPluggedIn: snapshot.isPluggedIn,
             isCharging: snapshot.isCharging,
-            isFullyCharged: snapshot.isFullyCharged || snapshot.clampedPercentage >= 100
+            isFullyCharged: snapshot.isFullyCharged || snapshot.clampedPercentage >= 100,
+            rawCurrentCapacity: snapshot.rawCurrentCapacity,
+            rawMaxCapacity: snapshot.rawMaxCapacity
         )
 
         guard let previous = currentSnapshot else {
@@ -82,6 +113,7 @@ nonisolated struct BatteryStateMachine: Sendable {
             if normalized.isPluggedIn {
                 if !normalized.isFullyCharged {
                     stallReferencePercentage = normalized.percentage
+                    stallReferenceRawCapacity = normalized.rawCurrentCapacity
                     stallReferenceDate = now
                 }
             } else {
@@ -98,9 +130,11 @@ nonisolated struct BatteryStateMachine: Sendable {
             activeMilestonePercentage = nil
             if normalized.isFullyCharged {
                 stallReferencePercentage = nil
+                stallReferenceRawCapacity = nil
                 stallReferenceDate = nil
             } else {
                 stallReferencePercentage = normalized.percentage
+                stallReferenceRawCapacity = normalized.rawCurrentCapacity
                 stallReferenceDate = now
             }
             _transitionToken &+= 1
@@ -117,6 +151,7 @@ nonisolated struct BatteryStateMachine: Sendable {
             _lastMilestoneTriggered = nil
             activeMilestonePercentage = nil
             stallReferencePercentage = nil
+            stallReferenceRawCapacity = nil
             stallReferenceDate = nil
             activeSignal = _lowBatteryState(for: normalized.percentage)
             return activeSignal
@@ -127,17 +162,32 @@ nonisolated struct BatteryStateMachine: Sendable {
             let percentageIncreased = normalized.percentage > previous.percentage
 
             if let refPct = stallReferencePercentage {
-                if normalized.percentage > refPct {
-                    stallReferencePercentage = normalized.percentage
+                let rawIncreased: Bool = {
+                    guard let newRaw = normalized.rawCurrentCapacity,
+                          let refRaw = stallReferenceRawCapacity else {
+                        return false
+                    }
+                    return newRaw > refRaw
+                }()
+
+                if normalized.percentage > refPct || rawIncreased {
+                    stallReferencePercentage = max(refPct, normalized.percentage)
+                    if let newRaw = normalized.rawCurrentCapacity {
+                        stallReferenceRawCapacity = max(stallReferenceRawCapacity ?? newRaw, newRaw)
+                    }
                     stallReferenceDate = now
+                } else if stallReferenceRawCapacity == nil, let newRaw = normalized.rawCurrentCapacity {
+                    stallReferenceRawCapacity = newRaw
                 }
             } else if !normalized.isFullyCharged {
                 stallReferencePercentage = normalized.percentage
+                stallReferenceRawCapacity = normalized.rawCurrentCapacity
                 stallReferenceDate = now
             }
 
             if normalized.isFullyCharged {
                 stallReferencePercentage = nil
+                stallReferenceRawCapacity = nil
                 stallReferenceDate = nil
             }
 
@@ -170,7 +220,7 @@ nonisolated struct BatteryStateMachine: Sendable {
         return activeSignal
     }
 
-    /// Evaluates time-based transitions (one-shot burst expiry and 5m/10m charging stall warnings).
+    /// Evaluates time-based transitions (one-shot burst expiry and 10m/15m charging stall warnings).
     @discardableResult
     mutating func tick(now: Date = .now) -> BatterySignalState {
         guard let snapshot = currentSnapshot else { return activeSignal }
@@ -210,20 +260,20 @@ nonisolated struct BatteryStateMachine: Sendable {
             break
         }
 
-        // Evaluate 5m / 10m charging stall warning when plugged in and not full
+        // Evaluate 10m / 15m charging stall warning when plugged in and not full
         if !snapshot.isFullyCharged, let refDate = stallReferenceDate {
             let elapsed = now.timeIntervalSince(refDate)
             if elapsed >= Self.STALL_CRITICAL_SECONDS {
                 activeSignal = .chargingStalled(
                     percentage: snapshot.percentage,
-                    stalledMinutes: 10,
+                    stalledMinutes: 15,
                     isCritical: true
                 )
                 return activeSignal
             } else if elapsed >= Self.STALL_WARNING_SECONDS {
                 activeSignal = .chargingStalled(
                     percentage: snapshot.percentage,
-                    stalledMinutes: 5,
+                    stalledMinutes: 10,
                     isCritical: false
                 )
                 return activeSignal

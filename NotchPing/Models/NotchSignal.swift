@@ -208,11 +208,11 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
         switch self {
         case .pingAlert: "Ping Alert (RTO)"
         case .batteryCritical: "Critical Battery (≤10%)"
-        case .batteryNotChargingCritical: "Not Charging (10m)"
+        case .batteryNotChargingCritical: "Not Charging (15m)"
         case .agentApproval: "AI Needs Approval"
         case .agentError: "AI Error"
         case .batteryLow: "Low Battery (≤20%)"
-        case .batteryNotCharging: "Not Charging (5m)"
+        case .batteryNotCharging: "Not Charging (10m)"
         case .agentRunning: "AI Running"
         case .pingModerate: "Ping Moderate"
         case .agentDone: "AI Done"
@@ -226,11 +226,11 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
         switch self {
         case .pingAlert: "Alert / RTO"
         case .batteryCritical: "Critical (≤10%)"
-        case .batteryNotChargingCritical: "No Charge 10m"
+        case .batteryNotChargingCritical: "No Charge 15m"
         case .agentApproval: "Approval (2x)"
         case .agentError: "Error (2x)"
         case .batteryLow: "Low (≤20%)"
-        case .batteryNotCharging: "No Charge 5m"
+        case .batteryNotCharging: "No Charge 10m"
         case .agentRunning: "Running"
         case .pingModerate: "Moderate"
         case .agentDone: "Done (2x)"
@@ -341,7 +341,7 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
                 color: .red,
                 behavior: behavior,
                 pillItems: [
-                    NotchPillItem(color: .red, text: "Not Charging (10m) · 62%"),
+                    NotchPillItem(color: .red, text: "Not Charging (15m) · 62%"),
                     NotchPillItem(color: .green, text: "24 ms"),
                 ],
                 showsStrokeOnHover: true
@@ -425,7 +425,7 @@ nonisolated enum NotchPreviewState: String, CaseIterable, Identifiable, Equatabl
                 color: .amber,
                 behavior: behavior,
                 pillItems: [
-                    NotchPillItem(color: .amber, text: "Not Charging (5m) · 62%"),
+                    NotchPillItem(color: .amber, text: "Not Charging (10m) · 62%"),
                     NotchPillItem(color: .green, text: "24 ms"),
                 ],
                 showsStrokeOnHover: true

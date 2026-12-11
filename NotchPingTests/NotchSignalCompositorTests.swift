@@ -229,20 +229,20 @@ struct NotchSignalCompositorTests {
         #expect(milestoneHoverAfterFade.primaryPill.text == "18 ms")
         #expect(milestoneHoverAfterFade.secondaryPillText == "⚡ 75%")
 
-        // 3. Charging stalled 10m emits red full-stroke glow pulse and beats AI Attention
+        // 3. Charging stalled 15m emits red full-stroke glow pulse and beats AI Attention
         let attention = Self._makeSession(state: .attention, updatedAt: now, expiresAt: now.addingTimeInterval(600))
         let stalledCritical = NotchSignalCompositor.resolve(
             pingStatus: .good(latencyMs: 18),
             pingCategoryChangedAt: Date(timeIntervalSince1970: 4_000),
             pingTransitionToken: 1,
             agentSessions: [attention],
-            batterySignal: .chargingStalled(percentage: 52, stalledMinutes: 10, isCritical: true),
+            batterySignal: .chargingStalled(percentage: 52, stalledMinutes: 15, isCritical: true),
             batteryMilestonePercentage: nil,
             now: now
         )
         #expect(stalledCritical.priority == NotchSignalPriority.BATTERY_CRITICAL)
         #expect(stalledCritical.color == .red)
         #expect(stalledCritical.behavior.isGlowPulse)
-        #expect(stalledCritical.primaryPill.text == "Not Charging (10m) · 52%")
+        #expect(stalledCritical.primaryPill.text == "Not Charging (15m) · 52%")
     }
 }

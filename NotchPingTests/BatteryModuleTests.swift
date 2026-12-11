@@ -107,40 +107,63 @@ struct BatteryModuleTests {
         }
     }
 
-    @Test("Detects charging stall at 5m (amber) and 10m (red), clearing on +1% charge or 100% full")
-    func chargingStallFiveAndTenMinuteAlerts() {
+    @Test("Detects charging stall at 10m (amber) and 15m (red), clearing on +1% or raw mAh increase or 100% full")
+    func chargingStallTenAndFifteenMinuteAlerts() {
         var sm = BatteryStateMachine()
         let t0 = Date(timeIntervalSince1970: 4_000)
 
-        // Plugged in at 52%
+        // Plugged in at 92% (3470 / 3771 mAh = ~92.0180%)
         sm.update(
-            snapshot: BatterySnapshot(percentage: 52, isPluggedIn: true, isCharging: false, isFullyCharged: false),
+            snapshot: BatterySnapshot(
+                percentage: 92,
+                isPluggedIn: true,
+                isCharging: true,
+                isFullyCharged: false,
+                rawCurrentCapacity: 3470,
+                rawMaxCapacity: 3771
+            ),
             now: t0
         )
 
-        // 4m 59s -> no warning yet
-        #expect(sm.tick(now: t0.addingTimeInterval(299)) == .none)
+        // 9m 59s -> no warning yet
+        #expect(sm.tick(now: t0.addingTimeInterval(599)) == .none)
 
-        // 5m 00s -> Amber warning
-        #expect(sm.tick(now: t0.addingTimeInterval(300)) == .chargingStalled(percentage: 52, stalledMinutes: 5, isCritical: false))
+        // 10m 00s -> Amber warning
+        #expect(sm.tick(now: t0.addingTimeInterval(600)) == .chargingStalled(percentage: 92, stalledMinutes: 10, isCritical: false))
 
-        // 10m 00s -> Red critical
-        #expect(sm.tick(now: t0.addingTimeInterval(600)) == .chargingStalled(percentage: 52, stalledMinutes: 10, isCritical: true))
+        // 15m 00s -> Red critical
+        #expect(sm.tick(now: t0.addingTimeInterval(900)) == .chargingStalled(percentage: 92, stalledMinutes: 15, isCritical: true))
 
-        // Battery rises to 53% -> immediately clears stall timer
+        // Trickle charge rises by +1 mAh (~0.0265%) while integer % stays at 92% -> immediately resets stall timer
+        let microProgress = sm.update(
+            snapshot: BatterySnapshot(
+                percentage: 92,
+                isPluggedIn: true,
+                isCharging: true,
+                isFullyCharged: false,
+                rawCurrentCapacity: 3471,
+                rawMaxCapacity: 3771
+            ),
+            now: t0.addingTimeInterval(910)
+        )
+        #expect(microProgress == .none)
+        #expect(abs((microProgress == .none ? (sm.currentSnapshot?.precisePercentage ?? 0) : 0) - (3471.0 / 3771.0 * 100.0)) < 1e-6)
+
+        // 9m later -> still no stall because raw mAh reset reference at t+910
+        #expect(sm.tick(now: t0.addingTimeInterval(910 + 540)) == .none)
+
+        // Integer battery rise to 93% also clears stall timer
+        sm.tick(now: t0.addingTimeInterval(910 + 600))
         #expect(sm.update(
-            snapshot: BatterySnapshot(percentage: 53, isPluggedIn: true, isCharging: true, isFullyCharged: false),
-            now: t0.addingTimeInterval(610)
+            snapshot: BatterySnapshot(percentage: 93, isPluggedIn: true, isCharging: true, isFullyCharged: false),
+            now: t0.addingTimeInterval(1_520)
         ) == .none)
-
-        // 4m later -> still no stall because reference reset at t+610
-        #expect(sm.tick(now: t0.addingTimeInterval(610 + 240)) == .none)
 
         // Reaching 100% never triggers stall even after 20 minutes
         sm.update(
             snapshot: BatterySnapshot(percentage: 100, isPluggedIn: true, isCharging: false, isFullyCharged: true),
-            now: t0.addingTimeInterval(1_000)
+            now: t0.addingTimeInterval(1_600)
         )
-        #expect(sm.tick(now: t0.addingTimeInterval(2_200)) == .none)
+        #expect(sm.tick(now: t0.addingTimeInterval(2_800)) == .none)
     }
 }

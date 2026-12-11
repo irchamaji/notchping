@@ -18,6 +18,12 @@ struct BatterySettingsView: View {
                         Text(batteryMonitor.statusSummary)
                             .font(.headline)
                             .monospacedDigit()
+                        if let precise = batteryMonitor.preciseChargeSummary, settings.batteryEnabled {
+                            Text("Raw pack: \(precise)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                         Text(_statusSubtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -39,12 +45,12 @@ struct BatterySettingsView: View {
                 )
                 _patternInfoRow(
                     color: .amber,
-                    title: "Low Battery (≤20%) / Not Charging (5m)",
+                    title: "Low Battery (≤20%) / Not Charging (10m)",
                     detail: "Amber full-stroke glow pulse"
                 )
                 _patternInfoRow(
                     color: .red,
-                    title: "Critical Battery (≤10%) / Not Charging (10m)",
+                    title: "Critical Battery (≤10%) / Not Charging (15m)",
                     detail: "Red urgent full-stroke glow pulse"
                 )
             }
@@ -63,8 +69,8 @@ struct BatterySettingsView: View {
                         Spacer()
                     }
                     HStack(spacing: 8) {
-                        NotchPreviewStateButton(.batteryNotCharging, title: "No Charge 5m", settings: settings)
-                        NotchPreviewStateButton(.batteryNotChargingCritical, title: "No Charge 10m", settings: settings)
+                        NotchPreviewStateButton(.batteryNotCharging, title: "No Charge 10m", settings: settings)
+                        NotchPreviewStateButton(.batteryNotChargingCritical, title: "No Charge 15m", settings: settings)
                         Spacer()
                     }
                 }
@@ -99,9 +105,9 @@ struct BatterySettingsView: View {
         }
         if snapshot.isPluggedIn && !snapshot.isFullyCharged {
             if let mins = batteryMonitor.stalledMinutes, mins > 0 {
-                return "No charge increase for \(mins)m (warns at 5m & 10m)"
+                return "No charge increase for \(mins)m (warns at 10m & 15m)"
             }
-            return "Watching 5% milestones & charging stall timer"
+            return "Watching 5% milestones & raw mAh stall timer (10m / 15m)"
         }
         return "Event-driven IOKit power monitor active"
     }

@@ -66,11 +66,11 @@ nonisolated enum NotchSignalKind: String, CaseIterable, Identifiable, Codable, H
         switch self {
         case .pingAlert: "Ping Alert (RTO / >120 ms)"
         case .batteryCritical: "Critical Battery (≤10%)"
-        case .batteryNotChargingCritical: "Not Charging (10m)"
+        case .batteryNotChargingCritical: "Not Charging (15m)"
         case .agentApproval: "AI Needs Approval"
         case .agentError: "AI Error"
         case .batteryLow: "Low Battery (≤20%)"
-        case .batteryNotCharging: "Not Charging (5m)"
+        case .batteryNotCharging: "Not Charging (10m)"
         case .batteryPluggedIn: "Charger Connected"
         case .batteryMilestone: "Battery Milestone (+5%)"
         case .agentRunning: "AI Running"
