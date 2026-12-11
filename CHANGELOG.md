@@ -4,6 +4,13 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-11
+
+### Added
+- **5 Music Pulse Styles (Dropdown Selector):** Choose between **Rim Flash (Full-Notch Glow)**, **Amplitude Bar (VU Meter)**, **3-Zone Spectrum (Bass · Mid · Treble)**, **Edge Pinch (Inward Wave)**, and **Outward Wave (Center → Edge)** in **Settings → Modules → Music**.
+- **5-Band Frequency × dB Triggering:** Independently monitors Low Bass, Bass, Midrange, Lower Treble, and Upper Treble against the Y-axis **dB Threshold** so any enabled frequency band crossing above the dB line triggers a pulse in its own frequency color.
+- **Live Spectrum Chart & Band Toggles:** Added a real-time 5-band Frequency × dB bar graph with a horizontal dB threshold line and quick **Bass / Midrange / Treble** enable chips in **Settings → Modules → Music**.
+
 ## [1.5.1] - 2026-12-11
 
 ### Added
