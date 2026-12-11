@@ -4,6 +4,14 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-11
+
+### Added
+- **Dedicated Music Module (`Settings → Modules → Music`):** Moved Music Beat Pulse into its own sidebar module and Overview status row with live frequency and amplitude-to-glow meters plus one-click notch test beats.
+- **Frequency Color Gradient (Bass → Treble):** Real-time 5-band spectral analysis maps each beat across a customizable Low Frequency (Bass) to High Frequency (Treble) gradient with built-in presets (*Neon*, *Thermal*, *Sunset*, *Ocean*) and native color pickers.
+- **Amplitude-Driven Glow & Detection Tuning:** Beat loudness and onset punch dynamically drive notch glow intensity, blur radius, and soft bloom, with user-tunable low-pass trigger frequency (`60–500 Hz`), amplitude gate (`-60 to -15 dBFS`), beat sensitivity, and glow scale (`40–200%`).
+- **Music Focus Mode:** Optional toggle in the Music module and menu bar that hides Ping, AI Agents, and Battery notch pulses while Music Beat Pulse is active.
+
 ## [1.5.0] - 2026-12-11
 
 ### Added
