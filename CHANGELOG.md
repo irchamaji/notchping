@@ -4,6 +4,13 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-11
+
+### Improved
+- **Logarithmic Spectrum Chart & Threshold Slider:** Switched the 5-band Frequency × dB meter, Amplitude → Glow output bar, and dB Threshold slider to a matching perceptual logarithmic scale with Y-axis dB ticks (`0`, `-12`, `-24`, `-40`) and upgraded band separation to a 2-pole (`12 dB/oct`) crossover.
+- **Persistent System Audio Permission Across Updates:** Added `CGPreflightScreenCaptureAccess()` pre-check, auto-resume on app activation, quick **Open Privacy Settings / Check Again** buttons in **Settings → Modules → Music**, and stable certificate signing in `scripts/build-release.sh` so macOS preserves Screen & System Audio Recording permission across future Sparkle updates.
+- **Pulse Style Default & Order:** Reordered the **Pulse Style** dropdown with **Outward Wave (Center → Edge)** as the default first option, followed by **Edge Pinch (Inward Wave)**, **Rim Flash**, **Amplitude Bar**, and **3-Zone Spectrum**.
+
 ## [1.5.2] - 2026-12-11
 
 ### Added
