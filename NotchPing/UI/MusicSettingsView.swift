@@ -32,6 +32,22 @@ struct MusicSettingsView: View {
                     }
                     Spacer()
                 }
+
+                if settings.musicBeatEnabled && (musicBeatMonitor.permissionStatus == .needed || musicBeatMonitor.errorMessage != nil) {
+                    HStack(spacing: 8) {
+                        Button("Open Privacy Settings") {
+                            musicBeatMonitor.openPrivacySettings()
+                        }
+                        .controlSize(.small)
+
+                        Button("Check Again") {
+                            if !musicBeatMonitor.refreshPermissionAndResumeIfNeeded() {
+                                musicBeatMonitor.requestPermission()
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
 
             Section("Live Spectrum (Frequency × dB)") {
@@ -213,11 +229,10 @@ struct MusicSettingsView: View {
                             .monospacedDigit()
                     }
                     Slider(
-                        value: $settings.musicMinLevelDB,
-                        in: MusicBeatTuning.MIN_LEVEL_RANGE,
-                        step: 1
+                        value: _logThresholdBinding,
+                        in: Self._logMeterFraction(forDB: MusicBeatTuning.MIN_LEVEL_RANGE.lowerBound)...Self._logMeterFraction(forDB: MusicBeatTuning.MIN_LEVEL_RANGE.upperBound)
                     )
-                    Text("Horizontal threshold line on the spectrum above. Lower = triggers on quieter sounds.")
+                    Text("Logarithmic scale matching the spectrum chart above — finer precision in active music range (-35 to -10 dBFS).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -253,6 +268,9 @@ struct MusicSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            musicBeatMonitor.refreshPermissionAndResumeIfNeeded()
+        }
     }
 
     // MARK: - Live Visualizers
@@ -269,13 +287,12 @@ struct MusicSettingsView: View {
             settings.musicTrebleEnabled,
             settings.musicTrebleEnabled,
         ]
-        let minDisplayDB: Double = -70.0
-        let maxDisplayDB: Double = 0.0
-        let thresholdNorm = min(1.0, max(0.0, (settings.musicMinLevelDB - minDisplayDB) / (maxDisplayDB - minDisplayDB)))
+        let thresholdNorm = Self._logMeterFraction(forDB: settings.musicMinLevelDB)
+        let axisTicks: [Double] = [0, -12, -24, -40]
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Band Levels vs. dB Threshold")
+                Text("Band Levels vs. dB Threshold (Log Scale)")
                     .font(.subheadline.weight(.medium))
                 Spacer()
                 Text("Threshold: \(Int(settings.musicMinLevelDB.rounded())) dBFS")
@@ -284,52 +301,82 @@ struct MusicSettingsView: View {
                     .monospacedDigit()
             }
 
-            GeometryReader { proxy in
-                let height = max(1, proxy.size.height)
-                let thresholdY = height * (1.0 - thresholdNorm)
-
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.05))
-
-                    HStack(alignment: .bottom, spacing: 8) {
-                        ForEach(0..<MusicBeatDetector.BAND_COUNT, id: \.self) { index in
-                            let db = bandDBs[index]
-                            let norm = min(1.0, max(0.04, (db - minDisplayDB) / (maxDisplayDB - minDisplayDB)))
-                            let pos = MusicBeatDetector.BAND_POSITIONS[index]
-                            let color = MusicBeatRGB.lerp(settings.musicLowColor, settings.musicHighColor, t: pos).swiftUIColor
-                            let isEnabled = enabledFlags[index]
-                            let exceedsThreshold = isEnabled && db >= settings.musicMinLevelDB
-
-                            VStack(spacing: 0) {
-                                Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(color.opacity(isEnabled ? (exceedsThreshold ? 0.95 : 0.45) : 0.14))
-                                    .frame(height: max(4, (height - 8) * norm))
-                                    .shadow(
-                                        color: exceedsThreshold ? color.opacity(0.85) : .clear,
-                                        radius: exceedsThreshold ? 6 : 0
-                                    )
-                                    .animation(.easeOut(duration: 0.07), value: norm)
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 6) {
+                // Non-linear / logarithmic Y-axis dB scale labels
+                GeometryReader { axisProxy in
+                    let h = max(1, axisProxy.size.height - 8)
+                    ZStack(alignment: .topTrailing) {
+                        ForEach(axisTicks, id: \.self) { tickDB in
+                            let frac = Self._logMeterFraction(forDB: tickDB)
+                            let y = 4 + h * (1.0 - frac)
+                            Text("\(Int(tickDB))")
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .position(x: axisProxy.size.width - 10, y: min(axisProxy.size.height - 5, max(5, y)))
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-
-                    // Horizontal Y-axis dB threshold line
-                    Path { path in
-                        path.move(to: CGPoint(x: 4, y: thresholdY))
-                        path.addLine(to: CGPoint(x: proxy.size.width - 4, y: thresholdY))
-                    }
-                    .stroke(
-                        Color.primary.opacity(0.55),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                    )
                 }
+                .frame(width: 22, height: 96)
+
+                GeometryReader { proxy in
+                    let height = max(1, proxy.size.height)
+                    let innerHeight = max(1, height - 8)
+                    let thresholdY = 4 + innerHeight * (1.0 - thresholdNorm)
+
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.05))
+
+                        // Subtle horizontal log-scale grid lines
+                        ForEach(axisTicks, id: \.self) { tickDB in
+                            let frac = Self._logMeterFraction(forDB: tickDB)
+                            let y = 4 + innerHeight * (1.0 - frac)
+                            Path { path in
+                                path.move(to: CGPoint(x: 4, y: y))
+                                path.addLine(to: CGPoint(x: proxy.size.width - 4, y: y))
+                            }
+                            .stroke(Color.primary.opacity(0.07), lineWidth: 0.5)
+                        }
+
+                        HStack(alignment: .bottom, spacing: 8) {
+                            ForEach(0..<MusicBeatDetector.BAND_COUNT, id: \.self) { index in
+                                let db = bandDBs[index]
+                                let norm = Self._logMeterFraction(forDB: db)
+                                let pos = MusicBeatDetector.BAND_POSITIONS[index]
+                                let color = MusicBeatRGB.lerp(settings.musicLowColor, settings.musicHighColor, t: pos).swiftUIColor
+                                let isEnabled = enabledFlags[index]
+                                let exceedsThreshold = isEnabled && db >= settings.musicMinLevelDB
+
+                                VStack(spacing: 0) {
+                                    Spacer(minLength: 0)
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(color.opacity(isEnabled ? (exceedsThreshold ? 0.95 : 0.45) : 0.14))
+                                        .frame(height: max(3, innerHeight * norm))
+                                        .shadow(
+                                            color: exceedsThreshold ? color.opacity(0.85) : .clear,
+                                            radius: exceedsThreshold ? 6 : 0
+                                        )
+                                        .animation(.easeOut(duration: 0.07), value: norm)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+
+                        // Horizontal Y-axis dB threshold line
+                        Path { path in
+                            path.move(to: CGPoint(x: 4, y: thresholdY))
+                            path.addLine(to: CGPoint(x: proxy.size.width - 4, y: thresholdY))
+                        }
+                        .stroke(
+                            Color.primary.opacity(0.60),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                        )
+                    }
+                }
+                .frame(height: 96)
             }
-            .frame(height: 82)
 
             HStack(spacing: 8) {
                 ForEach(0..<MusicBeatDetector.BAND_COUNT, id: \.self) { index in
@@ -339,8 +386,39 @@ struct MusicSettingsView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 38)
+            .padding(.trailing, 10)
         }
+    }
+
+    /// Perceptual logarithmic-style meter curve: compresses quiet background (`-70...-40 dBFS`)
+    /// near the bottom and expands active musical dynamics (`-35...0 dBFS`) across most of the height.
+    private static func _logMeterFraction(forDB db: Double) -> Double {
+        let floorDB: Double = -70.0
+        let clamped = min(0.0, max(floorDB, db))
+        let linear = (clamped - floorDB) / (0.0 - floorDB)
+        return pow(linear, 2.4)
+    }
+
+    /// Exact inverse of `_logMeterFraction(forDB:)` so the threshold slider tracks the chart Y-axis 1:1.
+    private static func _db(forLogMeterFraction fraction: Double) -> Double {
+        let floorDB: Double = -70.0
+        let clamped = min(1.0, max(0.0, fraction))
+        return floorDB + (0.0 - floorDB) * pow(clamped, 1.0 / 2.4)
+    }
+
+    private var _logThresholdBinding: Binding<Double> {
+        Binding(
+            get: { Self._logMeterFraction(forDB: settings.musicMinLevelDB) },
+            set: { newFraction in
+                let rawDB = Self._db(forLogMeterFraction: newFraction)
+                let rounded = (rawDB * 2.0).rounded() / 2.0
+                settings.musicMinLevelDB = min(
+                    MusicBeatTuning.MIN_LEVEL_RANGE.upperBound,
+                    max(MusicBeatTuning.MIN_LEVEL_RANGE.lowerBound, rounded)
+                )
+            }
+        )
     }
 
     private func _bandToggleChip(
@@ -389,8 +467,8 @@ struct MusicSettingsView: View {
             settings.musicHighColor,
             t: telemetry.frequencyPosition
         ).swiftUIColor
-        let dbNormalized = min(1.0, max(0.0, (telemetry.levelDB - MusicBeatDetector.SILENCE_DB) / 80.0))
-        let gateNormalized = min(1.0, max(0.0, (settings.musicMinLevelDB - MusicBeatDetector.SILENCE_DB) / 80.0))
+        let dbNormalized = Self._logMeterFraction(forDB: telemetry.levelDB)
+        let gateNormalized = Self._logMeterFraction(forDB: settings.musicMinLevelDB)
         let glowPercent = Int((min(2.0, telemetry.amplitude * settings.musicAmplitudeGlowScale) * 100).rounded())
 
         return VStack(alignment: .leading, spacing: 6) {

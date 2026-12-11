@@ -1,8 +1,16 @@
+import AppKit
+import CoreGraphics
 import CoreMedia
 import Foundation
 import Observation
 import OSLog
 import ScreenCaptureKit
+
+/// Screen & System Audio Recording permission state for `MusicBeatMonitor`.
+nonisolated enum MusicPermissionStatus: Equatable, Sendable {
+    case authorized
+    case needed
+}
 
 /// A single detected (or test-triggered) musical pulse rendered along the notch.
 nonisolated struct MusicBeat: Equatable, Sendable {
@@ -70,14 +78,18 @@ nonisolated struct MusicBeatDetector {
     /// Normalized X-axis gradient positions for the 5 bands (Bass → Treble).
     static let BAND_POSITIONS: [Double] = [0.00, 0.22, 0.50, 0.78, 1.00]
     static let BAND_LABELS: [String] = ["Low Bass", "Bass", "Mid", "Low Treble", "Treble"]
-    /// Mild perceptual tilt (+dB) so natural pink-noise treble rolloff reaches the same Y-axis
-    /// threshold height as bass kicks without requiring separate thresholds.
-    private static let _bandGainDB: [Double] = [0.0, 2.0, 4.0, 6.5, 9.0]
+    /// Mild perceptual tilt (+dB) so natural pink-noise treble rolloff reaches a balanced height.
+    private static let _bandGainDB: [Double] = [0.0, 1.5, 3.0, 4.5, 6.0]
 
-    private var _lp120: Float = 0
-    private var _lp350: Float = 0
-    private var _lp1200: Float = 0
-    private var _lp3500: Float = 0
+    // 2-pole cascaded low-pass states (12 dB/octave) for crisp band separation
+    private var _lp120a: Float = 0
+    private var _lp120b: Float = 0
+    private var _lp350a: Float = 0
+    private var _lp350b: Float = 0
+    private var _lp1200a: Float = 0
+    private var _lp1200b: Float = 0
+    private var _lp3500a: Float = 0
+    private var _lp3500b: Float = 0
 
     private var _bandAvgLinear: [Double] = Array(repeating: 0, count: BAND_COUNT)
     private var _bandLastTrigger: [TimeInterval] = Array(repeating: -.infinity, count: BAND_COUNT)
@@ -119,16 +131,23 @@ nonisolated struct MusicBeatDetector {
         var sumSq4: Float = 0 // > 3500 Hz (Upper Treble)
 
         for sample in samples {
-            _lp120 += Self._alpha120 * (sample - _lp120)
-            _lp350 += Self._alpha350 * (sample - _lp350)
-            _lp1200 += Self._alpha1200 * (sample - _lp1200)
-            _lp3500 += Self._alpha3500 * (sample - _lp3500)
+            _lp120a += Self._alpha120 * (sample - _lp120a)
+            _lp120b += Self._alpha120 * (_lp120a - _lp120b)
 
-            let b0 = _lp120
-            let b1 = _lp350 - _lp120
-            let b2 = _lp1200 - _lp350
-            let b3 = _lp3500 - _lp1200
-            let b4 = sample - _lp3500
+            _lp350a += Self._alpha350 * (sample - _lp350a)
+            _lp350b += Self._alpha350 * (_lp350a - _lp350b)
+
+            _lp1200a += Self._alpha1200 * (sample - _lp1200a)
+            _lp1200b += Self._alpha1200 * (_lp1200a - _lp1200b)
+
+            _lp3500a += Self._alpha3500 * (sample - _lp3500a)
+            _lp3500b += Self._alpha3500 * (_lp3500a - _lp3500b)
+
+            let b0 = _lp120b
+            let b1 = _lp350b - _lp120b
+            let b2 = _lp1200b - _lp350b
+            let b3 = _lp3500b - _lp1200b
+            let b4 = sample - _lp3500b
 
             sumSq0 += b0 * b0
             sumSq1 += b1 * b1
@@ -337,6 +356,7 @@ final class MusicBeatMonitor {
     static let BEAT_LIFETIME: TimeInterval = 0.8
 
     private(set) var isRunning = false
+    private(set) var permissionStatus: MusicPermissionStatus = CGPreflightScreenCaptureAccess() ? .authorized : .needed
     private(set) var errorMessage: String?
     /// Recent beats still visible on the notch (newest last).
     private(set) var recentBeats: [MusicBeat] = []
@@ -348,13 +368,59 @@ final class MusicBeatMonitor {
     @ObservationIgnored private var _output: MusicBeatAudioOutput?
     @ObservationIgnored private var _startTask: Task<Void, Never>?
     @ObservationIgnored private var _generation = 0
+    @ObservationIgnored private var _activeObserver: NSObjectProtocol?
+    @ObservationIgnored private var _wantsRunning = false
 
     func updateTuning(_ tuning: MusicBeatTuning) {
         tuningLock.withLock { $0 = tuning }
     }
 
-    func setEnabled(_ enabled: Bool) {
-        if enabled { start() } else { stop() }
+    func setEnabled(_ enabled: Bool, promptIfNeeded: Bool = true) {
+        _wantsRunning = enabled
+        if enabled {
+            start(promptIfNeeded: promptIfNeeded)
+        } else {
+            stop()
+        }
+    }
+
+    /// Re-checks system audio recording permission without prompting. If already granted and
+    /// Music Beat is enabled, starts capture automatically.
+    @discardableResult
+    func refreshPermissionAndResumeIfNeeded() -> Bool {
+        let granted = CGPreflightScreenCaptureAccess()
+        permissionStatus = granted ? .authorized : .needed
+        if granted {
+            errorMessage = nil
+            if _wantsRunning && !isRunning && _startTask == nil {
+                start(promptIfNeeded: false)
+            }
+        }
+        return granted
+    }
+
+    /// Explicitly requests macOS Screen & System Audio Recording permission (only when user asks).
+    func requestPermission() {
+        if CGPreflightScreenCaptureAccess() {
+            permissionStatus = .authorized
+            errorMessage = nil
+            if _wantsRunning { start(promptIfNeeded: false) }
+            return
+        }
+        let granted = CGRequestScreenCaptureAccess()
+        permissionStatus = granted ? .authorized : .needed
+        if granted {
+            errorMessage = nil
+            if _wantsRunning { start(promptIfNeeded: false) }
+        } else {
+            errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording."
+        }
+    }
+
+    func openPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// Fires a synthetic beat onto the notch so the user can preview frequency color & amplitude glow.
@@ -387,8 +453,33 @@ final class MusicBeatMonitor {
         telemetry.lastBeatFrequencyPosition = clampedFreq
     }
 
-    func start() {
+    func start(promptIfNeeded: Bool = false) {
+        _wantsRunning = true
+        _installActiveObserverIfNeeded()
         guard _startTask == nil, _stream == nil else { return }
+
+        // Pre-check existing permission before touching ScreenCaptureKit:
+        // - If already authorized, start immediately with zero prompt.
+        // - If not authorized, only prompt when explicitly requested by user action.
+        let alreadyAuthorized = CGPreflightScreenCaptureAccess()
+        if !alreadyAuthorized {
+            if promptIfNeeded {
+                let grantedNow = CGRequestScreenCaptureAccess()
+                if !grantedNow {
+                    permissionStatus = .needed
+                    errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording."
+                    isRunning = false
+                    return
+                }
+            } else {
+                permissionStatus = .needed
+                errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording."
+                isRunning = false
+                return
+            }
+        }
+
+        permissionStatus = .authorized
         errorMessage = nil
         _generation &+= 1
         let generation = _generation
@@ -398,6 +489,8 @@ final class MusicBeatMonitor {
     }
 
     func stop() {
+        _wantsRunning = false
+        _removeActiveObserver()
         _generation &+= 1
         _startTask?.cancel()
         _startTask = nil
@@ -409,6 +502,26 @@ final class MusicBeatMonitor {
         telemetry = .IDLE
         if let stream {
             Task { try? await stream.stopCapture() }
+        }
+    }
+
+    private func _installActiveObserverIfNeeded() {
+        guard _activeObserver == nil else { return }
+        _activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshPermissionAndResumeIfNeeded()
+            }
+        }
+    }
+
+    private func _removeActiveObserver() {
+        if let observer = _activeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            _activeObserver = nil
         }
     }
 
@@ -452,7 +565,10 @@ final class MusicBeatMonitor {
         } catch {
             guard generation == _generation else { return }
             Self._logger.error("Music beat capture failed: \(error.localizedDescription, privacy: .public)")
-            errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording, then toggle again."
+            if !CGPreflightScreenCaptureAccess() {
+                permissionStatus = .needed
+            }
+            errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording, then click Check Again."
             isRunning = false
         }
     }

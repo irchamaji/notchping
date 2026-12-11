@@ -162,7 +162,7 @@ struct MusicBeatDetectorTests {
 
         reloaded.resetMusicSettings()
         #expect(reloaded.musicMidEnabled == true)
-        #expect(reloaded.musicPulseStyle == .rimFlash)
+        #expect(reloaded.musicPulseStyle == .outwardWave)
         #expect(reloaded.isDefaultMusicSettings == true)
     }
 }

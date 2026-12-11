@@ -89,36 +89,36 @@ nonisolated struct MusicGradientPreset: Identifiable, Equatable, Sendable {
 
 /// Visual rendering styles for the Music Beat Pulse along the notch outline.
 nonisolated enum MusicPulseStyle: String, CaseIterable, Identifiable, Sendable {
+    case outwardWave
+    case inwardWave
     case rimFlash
     case amplitudeBar
     case spectrumZones
-    case inwardWave
-    case outwardWave
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .outwardWave: "Outward Wave (Center → Edge)"
+        case .inwardWave: "Edge Pinch (Inward Wave)"
         case .rimFlash: "Rim Flash (Full-Notch Glow)"
         case .amplitudeBar: "Amplitude Bar (VU Meter)"
         case .spectrumZones: "3-Zone Spectrum (Bass · Mid · Treble)"
-        case .inwardWave: "Edge Pinch (Inward Wave)"
-        case .outwardWave: "Outward Wave (Center → Edge)"
         }
     }
 
     var description: String {
         switch self {
+        case .outwardWave:
+            "Luminous waves radiate outward from the center of the notch toward both wing tips."
+        case .inwardWave:
+            "Luminous waves travel from both wing tips and collide at the center of the notch."
         case .rimFlash:
             "Entire notch flashes instantly on each beat and fades smoothly with amplitude-driven glow."
         case .amplitudeBar:
             "Symmetrical meter expands from center outward in real time based on audio loudness."
         case .spectrumZones:
             "Notch splits into live Bass (center), Mid (sides), and Treble (wings) glow zones."
-        case .inwardWave:
-            "Luminous waves travel from both wing tips and collide at the center of the notch."
-        case .outwardWave:
-            "Luminous waves radiate outward from the center of the notch toward both wing tips."
         }
     }
 

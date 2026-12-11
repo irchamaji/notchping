@@ -14,8 +14,29 @@ MIN_MACOS="15.0"
 
 echo "==> Building NotchPing v${VERSION} (${BUILD_NUMBER})"
 
+# Prefer a stable signing certificate so macOS TCC (Screen & System Audio Recording)
+# survives Sparkle updates instead of invalidating on every new ad-hoc CDHash.
+SIGN_IDENTITY="${CODE_SIGN_IDENTITY:-}"
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+fi
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ { print $2; exit }')"
+fi
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="-"
+fi
+echo "==> Signing identity: ${SIGN_IDENTITY}"
+
 rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}"
+
+XCODE_SIGN_ARGS=(
+  "CODE_SIGN_IDENTITY=${SIGN_IDENTITY}"
+)
+if [[ "${SIGN_IDENTITY}" != "-" ]]; then
+  XCODE_SIGN_ARGS+=("CODE_SIGN_STYLE=Manual")
+fi
 
 xcodebuild \
   -project "${ROOT_DIR}/NotchPing.xcodeproj" \
@@ -24,6 +45,7 @@ xcodebuild \
   -derivedDataPath "${DERIVED_DATA}" \
   ARCHS=arm64 \
   ONLY_ACTIVE_ARCH=NO \
+  "${XCODE_SIGN_ARGS[@]}" \
   build
 
 APP_PATH="${DERIVED_DATA}/Build/Products/Release/NotchPing.app"
@@ -31,6 +53,9 @@ if [[ ! -d "${APP_PATH}" ]]; then
   echo "Error: built app not found at ${APP_PATH}" >&2
   exit 1
 fi
+
+echo "==> Code signing requirement:"
+codesign -dr - "${APP_PATH}" 2>&1 || true
 
 DMG_NAME="NotchPing-${VERSION}.dmg"
 DMG_PATH="${DIST_DIR}/${DMG_NAME}"

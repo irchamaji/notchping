@@ -183,7 +183,7 @@ final class AppSettings {
             && abs(musicAmplitudeGlowScale - MusicBeatTuning.DEFAULT.amplitudeGlowScale) < 0.001
             && musicLowColor == MusicGradientPreset.neon.lowColor
             && musicHighColor == MusicGradientPreset.neon.highColor
-            && musicPulseStyle == .rimFlash
+            && musicPulseStyle == .outwardWave
     }
 
     @ObservationIgnored var onMusicBeatEnabledChange: ((Bool) -> Void)?
@@ -438,7 +438,7 @@ final class AppSettings {
            let decoded = MusicPulseStyle(rawValue: rawStyle) {
             self.musicPulseStyle = decoded
         } else {
-            self.musicPulseStyle = .rimFlash
+            self.musicPulseStyle = .outwardWave
         }
 
         if defaults.object(forKey: Self.BATTERY_ENABLED_KEY) == nil {
@@ -583,7 +583,7 @@ final class AppSettings {
         musicAmplitudeGlowScale = MusicBeatTuning.DEFAULT.amplitudeGlowScale
         musicLowColor = MusicGradientPreset.neon.lowColor
         musicHighColor = MusicGradientPreset.neon.highColor
-        musicPulseStyle = .rimFlash
+        musicPulseStyle = .outwardWave
     }
 
     func applyMusicGradientPreset(_ preset: MusicGradientPreset) {
