@@ -84,13 +84,8 @@ if [[ -n "${ED_SIGNATURE}" ]]; then
   APPCAST_PATH="${DIST_DIR}/appcast.xml"
   CHANGELOG_NOTES=""
   if [[ -f "${ROOT_DIR}/CHANGELOG.md" ]]; then
-    CHANGELOG_NOTES="$(
-      awk -v ver="${VERSION}" '
-        $0 ~ "^## \\[" ver "\\]" { in_section = 1; next }
-        in_section && $0 ~ "^## \\[" { exit }
-        in_section { print }
-      ' "${ROOT_DIR}/CHANGELOG.md" | sed -e '/./,$!d'
-    )"
+    # Cumulative notes (all recent versions) so users who skipped releases see everything they missed.
+    CHANGELOG_NOTES="$("${ROOT_DIR}/scripts/changelog-notes.sh" | sed -e '/./,$!d')"
   fi
   if [[ -z "${CHANGELOG_NOTES}" ]]; then
     CHANGELOG_NOTES="### What's New in v${VERSION}
