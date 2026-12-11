@@ -8,6 +8,7 @@ final class NotchOverlayController {
 
     private let _coordinator: NotchSignalCoordinator
     private let _settings: AppSettings
+    private let _musicBeatMonitor: MusicBeatMonitor
     private let _hoverMonitor = NotchHoverMonitor()
     private let _fullscreenDetector = FullscreenDetector()
     private let _skyLightHost = SkyLightSpaceHost()
@@ -17,10 +18,12 @@ final class NotchOverlayController {
 
     init(
         coordinator: NotchSignalCoordinator,
-        settings: AppSettings
+        settings: AppSettings,
+        musicBeatMonitor: MusicBeatMonitor
     ) {
         self._coordinator = coordinator
         self._settings = settings
+        self._musicBeatMonitor = musicBeatMonitor
     }
 
     func start() {
@@ -76,6 +79,7 @@ final class NotchOverlayController {
             coordinator: _coordinator,
             settings: _settings,
             hoverMonitor: _hoverMonitor,
+            musicBeatMonitor: _musicBeatMonitor,
             geometry: geometry
         )
 

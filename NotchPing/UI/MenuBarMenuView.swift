@@ -60,6 +60,11 @@ struct MenuBarMenuView: View {
 
         Divider()
 
+        Toggle("Music Beat Pulse", isOn: Binding(
+            get: { settings.musicBeatEnabled },
+            set: { settings.musicBeatEnabled = $0 }
+        ))
+
         Button(monitor.isPaused ? "Resume" : "Pause") {
             monitor.togglePause()
         }

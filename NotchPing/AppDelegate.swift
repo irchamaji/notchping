@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let monitor = PingMonitor()
     let agentMonitor = AgentMonitor()
     let batteryMonitor = BatteryMonitor()
+    let musicBeatMonitor = MusicBeatMonitor()
     let soundPlayer = AlertSoundPlayer()
     private(set) lazy var herdrMonitor = HerdrMonitor(agentMonitor: agentMonitor)
     private(set) lazy var hookInstaller = AgentHookInstaller(socketPath: agentMonitor.socketPath)
@@ -35,9 +36,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let controller = NotchOverlayController(
             coordinator: signalCoordinator,
-            settings: settings
+            settings: settings,
+            musicBeatMonitor: musicBeatMonitor
         )
         controller.start()
+
+        settings.onMusicBeatEnabledChange = { [weak self] enabled in
+            self?.musicBeatMonitor.setEnabled(enabled)
+        }
+        if settings.musicBeatEnabled {
+            musicBeatMonitor.start()
+        }
         _overlayController = controller
 
         let alertController = NotchAlertController(
@@ -96,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         herdrMonitor.stop()
         agentMonitor.stop()
         batteryMonitor.stop()
+        musicBeatMonitor.stop()
         soundPlayer.stop()
         _alertController?.stop()
         _overlayController?.stop()
@@ -134,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agentMonitor: agentMonitor,
             herdrMonitor: herdrMonitor,
             batteryMonitor: batteryMonitor,
+            musicBeatMonitor: musicBeatMonitor,
             hookInstaller: hookInstaller,
             soundPlayer: soundPlayer,
             settings: settings,

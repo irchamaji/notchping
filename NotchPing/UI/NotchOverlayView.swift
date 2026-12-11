@@ -9,6 +9,7 @@ struct NotchOverlayView: View {
     let coordinator: NotchSignalCoordinator
     let settings: AppSettings
     let hoverMonitor: NotchHoverMonitor
+    let musicBeatMonitor: MusicBeatMonitor
     let geometry: NotchGeometry
 
     @Environment(\.accessibilityReduceMotion) private var _reduceMotion
@@ -134,6 +135,23 @@ struct NotchOverlayView: View {
                 }
                 .mask(_wingTaperMask(for: strokeStyle))
                 .opacity(currentOpacity)
+            }
+
+            if settings.musicBeatEnabled, !_reduceMotion, !hideForExpandedPulse {
+                let beats = musicBeatMonitor.recentBeats
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: beats.isEmpty)) { context in
+                    Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
+                        let fullPath = shape.path(in: CGRect(origin: .zero, size: size))
+                        NotchPulseRenderer.drawMusicBeats(
+                            fullPath: fullPath,
+                            in: &graphics,
+                            date: context.date,
+                            beats: beats,
+                            strokeStyle: strokeStyle
+                        )
+                    }
+                    .mask(_wingTaperMask(for: strokeStyle))
+                }
             }
 
             // Status pill tucked cleanly beneath the notch (on hover, or automatically for enabled Amber/Red alerts)

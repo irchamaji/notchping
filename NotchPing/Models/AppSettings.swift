@@ -22,6 +22,7 @@ final class AppSettings {
     private static let GLOW_INTENSITY_KEY = "notchping.glowIntensity"
     private static let AI_AGENTS_ENABLED_KEY = "notchping.aiAgentsEnabled"
     private static let BATTERY_ENABLED_KEY = "notchping.batteryEnabled"
+    private static let MUSIC_BEAT_ENABLED_KEY = "notchping.musicBeatEnabled"
     private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
     private static let AUTO_SHOW_PILL_SIGNAL_KINDS_KEY = "notchping.autoShowPillSignalKinds"
     private static let AGENT_ALERTS_ENABLED_KEY = "notchping.agentAlertsEnabled"
@@ -52,6 +53,16 @@ final class AppSettings {
             _defaults.set(aiAgentsEnabled, forKey: Self.AI_AGENTS_ENABLED_KEY)
         }
     }
+
+    /// Pulses the notch outline to the beat of whatever audio the Mac is playing.
+    var musicBeatEnabled: Bool {
+        didSet {
+            _defaults.set(musicBeatEnabled, forKey: Self.MUSIC_BEAT_ENABLED_KEY)
+            onMusicBeatEnabledChange?(musicBeatEnabled)
+        }
+    }
+
+    @ObservationIgnored var onMusicBeatEnabledChange: ((Bool) -> Void)?
 
     var batteryEnabled: Bool {
         didSet {
@@ -243,6 +254,8 @@ final class AppSettings {
         } else {
             self.aiAgentsEnabled = defaults.bool(forKey: Self.AI_AGENTS_ENABLED_KEY)
         }
+
+        self.musicBeatEnabled = defaults.bool(forKey: Self.MUSIC_BEAT_ENABLED_KEY)
 
         if defaults.object(forKey: Self.BATTERY_ENABLED_KEY) == nil {
             self.batteryEnabled = true

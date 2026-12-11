@@ -16,6 +16,7 @@ struct SettingsView: View {
     let agentMonitor: AgentMonitor
     let herdrMonitor: HerdrMonitor
     let batteryMonitor: BatteryMonitor
+    let musicBeatMonitor: MusicBeatMonitor
     let hookInstaller: AgentHookInstaller
     let soundPlayer: AlertSoundPlayer
     @Bindable var settings: AppSettings
@@ -284,6 +285,7 @@ struct SettingsView: View {
         case .appearance:
             _AppearanceSettingsPane(
                 settings: settings,
+                musicBeatMonitor: musicBeatMonitor,
                 onTriggerPreview: _triggerAppearancePreview
             )
 
@@ -888,6 +890,7 @@ private struct _PingSettingsPane: View {
 
 private struct _AppearanceSettingsPane: View {
     @Bindable var settings: AppSettings
+    let musicBeatMonitor: MusicBeatMonitor
     let onTriggerPreview: () -> Void
 
     var body: some View {
@@ -937,6 +940,25 @@ private struct _AppearanceSettingsPane: View {
                         .font(.caption)
                     }
                 }
+            }
+
+            Section {
+                Toggle("Pulse to Music Beat", isOn: $settings.musicBeatEnabled)
+                if settings.musicBeatEnabled {
+                    if let error = musicBeatMonitor.errorMessage {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text(musicBeatMonitor.isRunning ? "Listening to system audio" : "Starting…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Music Beat Pulse")
+            } footer: {
+                Text("Pulses the notch outline to the bass of whatever is playing. Audio is analyzed live and never recorded.")
             }
 
             Section("Preview Colors While Adjusting") {

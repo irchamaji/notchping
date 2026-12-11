@@ -227,6 +227,37 @@ enum NotchPulseRenderer {
         )
     }
 
+    static let MUSIC_BEAT_COLOR = Color(red: 0.78, green: 0.42, blue: 1.0)
+
+    /// Draws one outward wave per recent music beat, radiating from the notch center to both wing tips.
+    static func drawMusicBeats(
+        fullPath: Path,
+        in graphics: inout GraphicsContext,
+        date: Date,
+        beats: [MusicBeat],
+        strokeStyle: NotchStrokeStyle
+    ) {
+        for beat in beats {
+            let elapsed = date.timeIntervalSince(beat.date)
+            guard elapsed >= 0, elapsed < MusicBeatMonitor.BEAT_LIFETIME else { continue }
+            let normalized = elapsed / MusicBeatMonitor.BEAT_LIFETIME
+            let eased = 1.0 - pow(1.0 - normalized, 1.6)
+            let fade = 1.0 - normalized * normalized
+            let gain = (0.9 + 0.9 * beat.strength) * fade
+            _strokeBeatWave(
+                fullPath: fullPath,
+                in: &graphics,
+                color: MUSIC_BEAT_COLOR,
+                style: strokeStyle,
+                layers: NotchBeatWave.BURST_LAYERS,
+                waveCenter: -0.22 + eased * 1.5,
+                coreGain: gain * 1.6,
+                glowGain: gain * 1.4,
+                glowBlur: 2.2
+            )
+        }
+    }
+
     private static func _strokeFullGlowPulse(
         _ fullPath: Path,
         in graphics: inout GraphicsContext,
