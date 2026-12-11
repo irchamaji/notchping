@@ -34,12 +34,28 @@ struct MusicSettingsView: View {
                 }
             }
 
-            Section("Live Frequency & Amplitude Glow") {
-                _liveFrequencyMeter
+            Section("Live Spectrum (Frequency × dB)") {
+                _liveSpectrumChart
                 _liveAmplitudeGlowMeter
             }
 
             Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Pulse Style", selection: $settings.musicPulseStyle) {
+                        ForEach(MusicPulseStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .onChange(of: settings.musicPulseStyle) { _, _ in
+                        musicBeatMonitor.triggerTestBeat(amplitude: 0.9, frequencyPosition: 0.15)
+                    }
+
+                    Text(settings.musicPulseStyle.description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 // Interactive bass → treble gradient bar
                 VStack(alignment: .leading, spacing: 6) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -159,28 +175,37 @@ struct MusicSettingsView: View {
             }
 
             Section("Beat Trigger Parameters") {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Trigger Frequency (Low-Pass Cutoff)")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Active Frequency Bands (X-Axis)")
+                    HStack(spacing: 8) {
+                        _bandToggleChip(
+                            title: "Bass",
+                            subtitle: "20–350 Hz",
+                            color: settings.musicLowColor.swiftUIColor,
+                            isOn: $settings.musicBassEnabled
+                        )
+                        _bandToggleChip(
+                            title: "Midrange",
+                            subtitle: "350–1.2k Hz",
+                            color: MusicBeatRGB.lerp(settings.musicLowColor, settings.musicHighColor, t: 0.5).swiftUIColor,
+                            isOn: $settings.musicMidEnabled
+                        )
+                        _bandToggleChip(
+                            title: "Treble",
+                            subtitle: "1.2k–20k Hz",
+                            color: settings.musicHighColor.swiftUIColor,
+                            isOn: $settings.musicTrebleEnabled
+                        )
                         Spacer()
-                        Text("\(Int(settings.musicCutoffHz.rounded())) Hz")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
                     }
-                    Slider(
-                        value: $settings.musicCutoffHz,
-                        in: MusicBeatTuning.CUTOFF_RANGE,
-                        step: 10
-                    )
-                    Text("Only audio energy below this frequency triggers a beat (lower = kick/sub-bass only).")
+                    Text("Any enabled band whose level crosses above the dB threshold line fires a pulse in that frequency's color.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("Amplitude Threshold (Min Level)")
+                        Text("dB Threshold (Y-Axis)")
                         Spacer()
                         Text("\(Int(settings.musicMinLevelDB.rounded())) dBFS")
                             .font(.caption)
@@ -192,14 +217,14 @@ struct MusicSettingsView: View {
                         in: MusicBeatTuning.MIN_LEVEL_RANGE,
                         step: 1
                     )
-                    Text("Audio quieter than this amplitude gate will not trigger a pulse.")
+                    Text("Horizontal threshold line on the spectrum above. Lower = triggers on quieter sounds.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("Beat Sensitivity (Energy Ratio)")
+                        Text("Hit Sensitivity (Peak Ratio)")
                         Spacer()
                         Text(String(format: "%.2f×", settings.musicThreshold))
                             .font(.caption)
@@ -211,7 +236,7 @@ struct MusicSettingsView: View {
                         in: MusicBeatTuning.THRESHOLD_RANGE,
                         step: 0.05
                     )
-                    Text("How much louder than the recent average a hit must be to pulse. Lower = more sensitive.")
+                    Text("1.00× triggers whenever a band stays above the dB line; higher values require a sharper beat spike.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -232,64 +257,129 @@ struct MusicSettingsView: View {
 
     // MARK: - Live Visualizers
 
-    private var _liveFrequencyMeter: some View {
+    private var _liveSpectrumChart: some View {
         let telemetry = musicBeatMonitor.telemetry
-        let activeColor = MusicBeatRGB.lerp(
-            settings.musicLowColor,
-            settings.musicHighColor,
-            t: telemetry.frequencyPosition
-        ).swiftUIColor
+        let bandDBs = telemetry.bandDBs.count == MusicBeatDetector.BAND_COUNT
+            ? telemetry.bandDBs
+            : Array(repeating: MusicBeatDetector.SILENCE_DB, count: MusicBeatDetector.BAND_COUNT)
+        let enabledFlags: [Bool] = [
+            settings.musicBassEnabled,
+            settings.musicBassEnabled,
+            settings.musicMidEnabled,
+            settings.musicTrebleEnabled,
+            settings.musicTrebleEnabled,
+        ]
+        let minDisplayDB: Double = -70.0
+        let maxDisplayDB: Double = 0.0
+        let thresholdNorm = min(1.0, max(0.0, (settings.musicMinLevelDB - minDisplayDB) / (maxDisplayDB - minDisplayDB)))
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Dominant Frequency Color")
+                Text("Band Levels vs. dB Threshold")
                     .font(.subheadline.weight(.medium))
                 Spacer()
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(activeColor)
-                        .frame(width: 8, height: 8)
-                        .shadow(color: activeColor.opacity(0.8), radius: 3)
-                    Text(_formatHz(telemetry.estimatedHz))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
+                Text("Threshold: \(Int(settings.musicMinLevelDB.rounded())) dBFS")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
 
             GeometryReader { proxy in
-                let width = max(1, proxy.size.width)
-                let markerX = width * min(1, max(0, telemetry.frequencyPosition))
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    settings.musicLowColor.swiftUIColor,
-                                    settings.musicHighColor.swiftUIColor,
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .opacity(settings.musicBeatEnabled || telemetry.amplitude > 0.01 ? 0.85 : 0.32)
-                        .frame(height: 8)
+                let height = max(1, proxy.size.height)
+                let thresholdY = height * (1.0 - thresholdNorm)
 
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 12, height: 12)
-                        .overlay {
-                            Circle()
-                                .strokeBorder(activeColor, lineWidth: 2)
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+
+                    HStack(alignment: .bottom, spacing: 8) {
+                        ForEach(0..<MusicBeatDetector.BAND_COUNT, id: \.self) { index in
+                            let db = bandDBs[index]
+                            let norm = min(1.0, max(0.04, (db - minDisplayDB) / (maxDisplayDB - minDisplayDB)))
+                            let pos = MusicBeatDetector.BAND_POSITIONS[index]
+                            let color = MusicBeatRGB.lerp(settings.musicLowColor, settings.musicHighColor, t: pos).swiftUIColor
+                            let isEnabled = enabledFlags[index]
+                            let exceedsThreshold = isEnabled && db >= settings.musicMinLevelDB
+
+                            VStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(color.opacity(isEnabled ? (exceedsThreshold ? 0.95 : 0.45) : 0.14))
+                                    .frame(height: max(4, (height - 8) * norm))
+                                    .shadow(
+                                        color: exceedsThreshold ? color.opacity(0.85) : .clear,
+                                        radius: exceedsThreshold ? 6 : 0
+                                    )
+                                    .animation(.easeOut(duration: 0.07), value: norm)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        .shadow(color: activeColor.opacity(0.85), radius: 4)
-                        .offset(x: max(0, min(width - 12, markerX - 6)))
-                        .animation(.easeOut(duration: 0.08), value: telemetry.frequencyPosition)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+
+                    // Horizontal Y-axis dB threshold line
+                    Path { path in
+                        path.move(to: CGPoint(x: 4, y: thresholdY))
+                        path.addLine(to: CGPoint(x: proxy.size.width - 4, y: thresholdY))
+                    }
+                    .stroke(
+                        Color.primary.opacity(0.55),
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                    )
                 }
-                .frame(maxHeight: .infinity)
             }
-            .frame(height: 14)
+            .frame(height: 82)
+
+            HStack(spacing: 8) {
+                ForEach(0..<MusicBeatDetector.BAND_COUNT, id: \.self) { index in
+                    Text(MusicBeatDetector.BAND_LABELS[index])
+                        .font(.caption2)
+                        .foregroundStyle(enabledFlags[index] ? .secondary : .quaternary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(.horizontal, 10)
         }
+    }
+
+    private func _bandToggleChip(
+        title: String,
+        subtitle: String,
+        color: Color,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isOn.wrappedValue ? color : .secondary.opacity(0.35))
+                    .frame(width: 7, height: 7)
+                    .shadow(color: isOn.wrappedValue ? color.opacity(0.7) : .clear, radius: 3)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                isOn.wrappedValue ? color.opacity(0.14) : Color.primary.opacity(0.04),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isOn.wrappedValue ? color.opacity(0.45) : Color.primary.opacity(0.10),
+                        lineWidth: 0.75
+                    )
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private var _liveAmplitudeGlowMeter: some View {

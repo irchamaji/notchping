@@ -227,13 +227,246 @@ enum NotchPulseRenderer {
         )
     }
 
-    /// Draws one outward wave per recent music beat, coloring each beat along the bass → treble
-    /// frequency gradient and scaling glow intensity & blur radius directly by beat amplitude.
+    /// Renders the active Music Beat Pulse style along the notch outline, coloring by frequency
+    /// gradient (bass → treble) and scaling glow intensity & blur directly by beat amplitude.
     static func drawMusicBeats(
         fullPath: Path,
         in graphics: inout GraphicsContext,
         date: Date,
+        style: MusicPulseStyle,
         beats: [MusicBeat],
+        telemetry: MusicBeatTelemetry,
+        lowColor: MusicBeatRGB,
+        highColor: MusicBeatRGB,
+        amplitudeGlowScale: Double,
+        strokeStyle: NotchStrokeStyle
+    ) {
+        switch style {
+        case .rimFlash:
+            _drawMusicRimFlash(
+                fullPath: fullPath,
+                in: &graphics,
+                date: date,
+                beats: beats,
+                lowColor: lowColor,
+                highColor: highColor,
+                amplitudeGlowScale: amplitudeGlowScale,
+                strokeStyle: strokeStyle
+            )
+        case .amplitudeBar:
+            _drawMusicAmplitudeBar(
+                fullPath: fullPath,
+                in: &graphics,
+                date: date,
+                beats: beats,
+                telemetry: telemetry,
+                lowColor: lowColor,
+                highColor: highColor,
+                amplitudeGlowScale: amplitudeGlowScale,
+                strokeStyle: strokeStyle
+            )
+        case .spectrumZones:
+            _drawMusicSpectrumZones(
+                fullPath: fullPath,
+                in: &graphics,
+                date: date,
+                telemetry: telemetry,
+                lowColor: lowColor,
+                highColor: highColor,
+                amplitudeGlowScale: amplitudeGlowScale,
+                strokeStyle: strokeStyle
+            )
+        case .inwardWave:
+            _drawMusicWave(
+                fullPath: fullPath,
+                in: &graphics,
+                date: date,
+                beats: beats,
+                inward: true,
+                lowColor: lowColor,
+                highColor: highColor,
+                amplitudeGlowScale: amplitudeGlowScale,
+                strokeStyle: strokeStyle
+            )
+        case .outwardWave:
+            _drawMusicWave(
+                fullPath: fullPath,
+                in: &graphics,
+                date: date,
+                beats: beats,
+                inward: false,
+                lowColor: lowColor,
+                highColor: highColor,
+                amplitudeGlowScale: amplitudeGlowScale,
+                strokeStyle: strokeStyle
+            )
+        }
+    }
+
+    private static func _drawMusicRimFlash(
+        fullPath: Path,
+        in graphics: inout GraphicsContext,
+        date: Date,
+        beats: [MusicBeat],
+        lowColor: MusicBeatRGB,
+        highColor: MusicBeatRGB,
+        amplitudeGlowScale: Double,
+        strokeStyle: NotchStrokeStyle
+    ) {
+        let flashLifetime = 0.58
+        for beat in beats {
+            let elapsed = date.timeIntervalSince(beat.date)
+            guard elapsed >= 0, elapsed < flashLifetime else { continue }
+            let normalized = elapsed / flashLifetime
+            let attack = min(1.0, elapsed / 0.035)
+            let decay = exp(-4.2 * normalized)
+            let envelope = attack * decay
+            let amp = min(1.0, max(0.0, beat.amplitude))
+            let glowFactor = amp * amplitudeGlowScale
+            let beatColor = MusicBeatRGB.lerp(lowColor, highColor, t: beat.frequencyPosition).swiftUIColor
+
+            _strokeFullGlowPulse(
+                fullPath,
+                in: &graphics,
+                color: beatColor,
+                style: strokeStyle,
+                coreOpacity: min(1.0, (0.45 + 0.55 * amp) * envelope),
+                glowOpacity: min(1.0, (0.28 + 0.72 * glowFactor) * envelope),
+                glowBlur: strokeStyle.beatGlowBlur(baseBlur: CGFloat(1.4 + 3.4 * glowFactor)),
+                factor: min(1.4, glowFactor * envelope)
+            )
+        }
+    }
+
+    private static func _drawMusicAmplitudeBar(
+        fullPath: Path,
+        in graphics: inout GraphicsContext,
+        date: Date,
+        beats: [MusicBeat],
+        telemetry: MusicBeatTelemetry,
+        lowColor: MusicBeatRGB,
+        highColor: MusicBeatRGB,
+        amplitudeGlowScale: Double,
+        strokeStyle: NotchStrokeStyle
+    ) {
+        let age = max(0, date.timeIntervalSince(telemetry.updatedAt))
+        let freshness = max(0.0, 1.0 - age / 0.45)
+        var level = telemetry.amplitude * freshness
+        var freqPos = telemetry.frequencyPosition
+
+        // Boost symmetrically on fresh beat hits for punchy kick response
+        if let latest = beats.last {
+            let beatElapsed = date.timeIntervalSince(latest.date)
+            if beatElapsed >= 0, beatElapsed < 0.35 {
+                let kick = latest.amplitude * exp(-6.0 * (beatElapsed / 0.35))
+                if kick > level {
+                    level = kick
+                    freqPos = latest.frequencyPosition
+                }
+            }
+        }
+
+        guard level > 0.015 else { return }
+
+        let halfSpan = min(0.5, 0.04 + 0.46 * pow(level, 0.85))
+        let glowFactor = level * amplitudeGlowScale
+        let barColor = MusicBeatRGB.lerp(lowColor, highColor, t: freqPos).swiftUIColor
+
+        let innerStart = max(0.0, 0.5 - halfSpan)
+        let innerEnd = min(1.0, 0.5 + halfSpan)
+        let arc = fullPath.trimmedPath(from: innerStart, to: innerEnd)
+
+        if strokeStyle.isGlowEnabled {
+            let glowOpacity = min(1.0, (0.25 + 0.75 * glowFactor) * strokeStyle.glowOpacityScale)
+            if glowOpacity > 0.005 {
+                graphics.drawLayer { glow in
+                    glow.opacity = glowOpacity
+                    glow.addFilter(.blur(radius: strokeStyle.beatGlowBlur(baseBlur: CGFloat(1.2 + 3.2 * glowFactor))))
+                    glow.stroke(
+                        arc,
+                        with: .color(barColor),
+                        style: StrokeStyle(
+                            lineWidth: styleLineWidth(strokeStyle.beatGlowLineWidth, glowFactor: glowFactor),
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+                }
+            }
+        }
+
+        graphics.stroke(
+            arc,
+            with: .color(barColor.opacity(min(1.0, 0.55 + 0.45 * level))),
+            style: StrokeStyle(lineWidth: strokeStyle.coreLineWidth * CGFloat(1.0 + 0.25 * level), lineCap: .round, lineJoin: .round)
+        )
+    }
+
+    private static func _drawMusicSpectrumZones(
+        fullPath: Path,
+        in graphics: inout GraphicsContext,
+        date: Date,
+        telemetry: MusicBeatTelemetry,
+        lowColor: MusicBeatRGB,
+        highColor: MusicBeatRGB,
+        amplitudeGlowScale: Double,
+        strokeStyle: NotchStrokeStyle
+    ) {
+        let age = max(0, date.timeIntervalSince(telemetry.updatedAt))
+        let freshness = max(0.0, 1.0 - age / 0.45)
+        guard freshness > 0.01 else { return }
+
+        let midColor = MusicBeatRGB.lerp(lowColor, highColor, t: 0.5).swiftUIColor
+        let zones: [(ranges: [ClosedRange<Double>], level: Double, color: Color)] = [
+            // Bass: bottom center of the notch
+            ([0.33...0.67], telemetry.bassLevel * freshness, lowColor.swiftUIColor),
+            // Mid: left & right shoulders/sides
+            ([0.15...0.36, 0.64...0.85], telemetry.midLevel * freshness, midColor),
+            // Treble: outer left & right wings
+            ([0.00...0.18, 0.82...1.00], telemetry.trebleLevel * freshness, highColor.swiftUIColor),
+        ]
+
+        for zone in zones {
+            let level = min(1.0, max(0.0, zone.level))
+            guard level > 0.02 else { continue }
+            let glowFactor = level * amplitudeGlowScale
+
+            for range in zone.ranges {
+                let arc = fullPath.trimmedPath(from: range.lowerBound, to: range.upperBound)
+                if strokeStyle.isGlowEnabled {
+                    let glowOpacity = min(1.0, (0.22 + 0.78 * glowFactor) * strokeStyle.glowOpacityScale)
+                    if glowOpacity > 0.005 {
+                        graphics.drawLayer { glow in
+                            glow.opacity = glowOpacity
+                            glow.addFilter(.blur(radius: strokeStyle.beatGlowBlur(baseBlur: CGFloat(1.2 + 3.0 * glowFactor))))
+                            glow.stroke(
+                                arc,
+                                with: .color(zone.color),
+                                style: StrokeStyle(
+                                    lineWidth: styleLineWidth(strokeStyle.beatGlowLineWidth, glowFactor: glowFactor),
+                                    lineCap: .round,
+                                    lineJoin: .round
+                                )
+                            )
+                        }
+                    }
+                }
+
+                graphics.stroke(
+                    arc,
+                    with: .color(zone.color.opacity(min(1.0, 0.35 + 0.65 * level))),
+                    style: StrokeStyle(lineWidth: strokeStyle.coreLineWidth * CGFloat(0.95 + 0.3 * level), lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+    }
+
+    private static func _drawMusicWave(
+        fullPath: Path,
+        in graphics: inout GraphicsContext,
+        date: Date,
+        beats: [MusicBeat],
+        inward: Bool,
         lowColor: MusicBeatRGB,
         highColor: MusicBeatRGB,
         amplitudeGlowScale: Double,
@@ -248,6 +481,7 @@ enum NotchPulseRenderer {
             let amp = min(1.0, max(0.0, beat.amplitude))
             let glowFactor = amp * amplitudeGlowScale
             let beatColor = MusicBeatRGB.lerp(lowColor, highColor, t: beat.frequencyPosition).swiftUIColor
+            let waveCenter = inward ? (1.22 - eased * 1.44) : (-0.22 + eased * 1.50)
 
             // Amplitude-driven full-notch soft bloom on punchy beats
             if strokeStyle.isGlowEnabled, glowFactor > 0.2 {
@@ -260,7 +494,7 @@ enum NotchPulseRenderer {
                             fullPath,
                             with: .color(beatColor),
                             style: StrokeStyle(
-                                lineWidth: strokeStyle.beatGlowLineWidth * CGFloat(0.9 + 0.55 * glowFactor),
+                                lineWidth: styleLineWidth(strokeStyle.beatGlowLineWidth, glowFactor: glowFactor),
                                 lineCap: .round,
                                 lineJoin: .round
                             )
@@ -275,12 +509,16 @@ enum NotchPulseRenderer {
                 color: beatColor,
                 style: strokeStyle,
                 layers: NotchBeatWave.BURST_LAYERS,
-                waveCenter: -0.22 + eased * 1.5,
+                waveCenter: waveCenter,
                 coreGain: (0.75 + 1.35 * amp) * fade,
                 glowGain: (0.35 + 2.15 * glowFactor) * fade,
                 glowBlur: CGFloat(1.0 + 3.2 * glowFactor)
             )
         }
+    }
+
+    private static func styleLineWidth(_ base: CGFloat, glowFactor: Double) -> CGFloat {
+        base * CGFloat(0.9 + 0.55 * min(2.0, glowFactor))
     }
 
     private static func _strokeFullGlowPulse(

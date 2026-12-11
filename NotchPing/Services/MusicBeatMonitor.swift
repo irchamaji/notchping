@@ -4,7 +4,7 @@ import Observation
 import OSLog
 import ScreenCaptureKit
 
-/// A single detected (or test-triggered) musical beat rendered as an outward wave on the notch.
+/// A single detected (or test-triggered) musical pulse rendered along the notch.
 nonisolated struct MusicBeat: Equatable, Sendable {
     let date: Date
     /// Normalized beat amplitude in `[0, 1]` driving notch glow intensity and blur radius.
@@ -13,57 +13,86 @@ nonisolated struct MusicBeat: Equatable, Sendable {
     let frequencyPosition: Double
 }
 
-/// Real-time audio analysis frame emitted by `MusicBeatDetector`.
+/// A band-triggered beat event returned by `MusicBeatDetector`.
+nonisolated struct MusicTriggeredBeat: Equatable, Sendable {
+    let amplitude: Double
+    let frequencyPosition: Double
+}
+
+/// Real-time 5-band audio analysis frame emitted by `MusicBeatDetector`.
 nonisolated struct MusicAnalysisFrame: Equatable, Sendable {
-    /// Current bass-band RMS level in dBFS (`-80...0`).
+    /// Peak dBFS across enabled bands (`-80...0`).
     let levelDB: Double
-    /// Normalized amplitude in `[0, 1]` relative to the configured amplitude gate.
+    /// Normalized overall amplitude in `[0, 1]` relative to the configured dB threshold.
     let amplitude: Double
     /// Normalized spectral position in `[0, 1]` (`0.0` = bass, `1.0` = treble).
     let frequencyPosition: Double
     /// Approximate dominant frequency in Hz (`60...6000`).
     let estimatedHz: Double
-    /// Non-nil when a beat onset fired on this chunk.
-    let beatAmplitude: Double?
+    /// Per-band dBFS levels (`[Low Bass, Upper Bass, Midrange, Lower Treble, Upper Treble]`).
+    let bandDBs: [Double]
+    /// Normalized 3-band levels in `[0, 1]` for live spectrum zone visualization.
+    let bassLevel: Double
+    let midLevel: Double
+    let trebleLevel: Double
+    /// Zero or more beats triggered by frequency bands exceeding the Y-axis dB threshold.
+    let triggeredBeats: [MusicTriggeredBeat]
 }
 
-/// Live telemetry displayed in the Music module settings panel.
+/// Live telemetry displayed in the Music module settings panel and continuous notch visualizers.
 nonisolated struct MusicBeatTelemetry: Equatable, Sendable {
     var levelDB: Double = -80
     var amplitude: Double = 0
     var frequencyPosition: Double = 0
     var estimatedHz: Double = 80
+    var bandDBs: [Double] = Array(repeating: -80, count: MusicBeatDetector.BAND_COUNT)
+    var bassLevel: Double = 0
+    var midLevel: Double = 0
+    var trebleLevel: Double = 0
+    var updatedAt: Date = .distantPast
     var lastBeatAmplitude: Double = 0
     var lastBeatFrequencyPosition: Double = 0
 
     static let IDLE = MusicBeatTelemetry()
 }
 
-/// Multi-band energy & onset detector. Uses a tunable low-pass filter for beat onset detection
-/// and a 5-band crossover to estimate spectral frequency position (bass → treble) for color mapping.
+/// 5-band Frequency × dB detector. Splits live system audio into Low Bass, Upper Bass, Midrange,
+/// Lower Treble, and Upper Treble. Any enabled band whose dB level crosses the Y-axis threshold
+/// (`minLevelDB`) and exceeds its local average fires a pulse colored by that band's frequency.
 /// Not thread-safe: use from a single audio queue.
 nonisolated struct MusicBeatDetector {
     static let SAMPLE_RATE: Double = 48_000
-    static let MIN_BEAT_INTERVAL: TimeInterval = 0.22
+    static let BAND_COUNT = 5
+    static let MIN_BAND_INTERVAL: TimeInterval = 0.22
     static let SILENCE_DB: Double = -80
-    static let PEAK_REFERENCE_DB: Double = -6
+    static let PEAK_REFERENCE_DB: Double = -4
 
-    private var _triggerLowPass: Float = 0
+    /// Normalized X-axis gradient positions for the 5 bands (Bass → Treble).
+    static let BAND_POSITIONS: [Double] = [0.00, 0.22, 0.50, 0.78, 1.00]
+    static let BAND_LABELS: [String] = ["Low Bass", "Bass", "Mid", "Low Treble", "Treble"]
+    /// Mild perceptual tilt (+dB) so natural pink-noise treble rolloff reaches the same Y-axis
+    /// threshold height as bass kicks without requiring separate thresholds.
+    private static let _bandGainDB: [Double] = [0.0, 2.0, 4.0, 6.5, 9.0]
+
     private var _lp120: Float = 0
     private var _lp350: Float = 0
-    private var _lp1000: Float = 0
-    private var _lp3000: Float = 0
+    private var _lp1200: Float = 0
+    private var _lp3500: Float = 0
 
-    private var _averageEnergy: Float = 0
+    private var _bandAvgLinear: [Double] = Array(repeating: 0, count: BAND_COUNT)
+    private var _bandLastTrigger: [TimeInterval] = Array(repeating: -.infinity, count: BAND_COUNT)
+    private var _smoothedBandDBs: [Double] = Array(repeating: SILENCE_DB, count: BAND_COUNT)
     private var _smoothedFreqPos: Double = 0.0
-    private var _lastBeatTime: TimeInterval = -.infinity
+    private var _smoothedBass: Double = 0.0
+    private var _smoothedMid: Double = 0.0
+    private var _smoothedTreble: Double = 0.0
 
     private static let _alpha120 = Float(1.0 - exp(-2.0 * Double.pi * 120.0 / SAMPLE_RATE))
     private static let _alpha350 = Float(1.0 - exp(-2.0 * Double.pi * 350.0 / SAMPLE_RATE))
-    private static let _alpha1000 = Float(1.0 - exp(-2.0 * Double.pi * 1000.0 / SAMPLE_RATE))
-    private static let _alpha3000 = Float(1.0 - exp(-2.0 * Double.pi * 3000.0 / SAMPLE_RATE))
+    private static let _alpha1200 = Float(1.0 - exp(-2.0 * Double.pi * 1200.0 / SAMPLE_RATE))
+    private static let _alpha3500 = Float(1.0 - exp(-2.0 * Double.pi * 3500.0 / SAMPLE_RATE))
 
-    /// Analyzes a mono PCM chunk and returns real-time telemetry plus an optional beat onset.
+    /// Analyzes a mono PCM chunk and triggers pulses for any enabled frequency band exceeding `minLevelDB`.
     mutating func process(
         samples: UnsafeBufferPointer<Float>,
         at time: TimeInterval,
@@ -75,91 +104,169 @@ nonisolated struct MusicBeatDetector {
                 amplitude: 0,
                 frequencyPosition: _smoothedFreqPos,
                 estimatedHz: Self.estimatedHz(forPosition: _smoothedFreqPos),
-                beatAmplitude: nil
+                bandDBs: _smoothedBandDBs,
+                bassLevel: 0,
+                midLevel: 0,
+                trebleLevel: 0,
+                triggeredBeats: []
             )
         }
 
-        let triggerAlpha = Float(1.0 - exp(-2.0 * Double.pi * tuning.cutoffHz / Self.SAMPLE_RATE))
-
-        var triggerSumSq: Float = 0
-        var band0SumSq: Float = 0 // < 120 Hz (Sub-bass / kick)
-        var band1SumSq: Float = 0 // 120–350 Hz (Bass / punch)
-        var band2SumSq: Float = 0 // 350–1000 Hz (Low-mid)
-        var band3SumSq: Float = 0 // 1000–3000 Hz (High-mid / vocal / snare)
-        var band4SumSq: Float = 0 // > 3000 Hz (Treble / hi-hat / synth)
+        var sumSq0: Float = 0 // < 120 Hz (Low Bass)
+        var sumSq1: Float = 0 // 120–350 Hz (Upper Bass)
+        var sumSq2: Float = 0 // 350–1200 Hz (Midrange)
+        var sumSq3: Float = 0 // 1200–3500 Hz (Lower Treble)
+        var sumSq4: Float = 0 // > 3500 Hz (Upper Treble)
 
         for sample in samples {
-            _triggerLowPass += triggerAlpha * (sample - _triggerLowPass)
-            triggerSumSq += _triggerLowPass * _triggerLowPass
-
             _lp120 += Self._alpha120 * (sample - _lp120)
             _lp350 += Self._alpha350 * (sample - _lp350)
-            _lp1000 += Self._alpha1000 * (sample - _lp1000)
-            _lp3000 += Self._alpha3000 * (sample - _lp3000)
+            _lp1200 += Self._alpha1200 * (sample - _lp1200)
+            _lp3500 += Self._alpha3500 * (sample - _lp3500)
 
             let b0 = _lp120
             let b1 = _lp350 - _lp120
-            let b2 = _lp1000 - _lp350
-            let b3 = _lp3000 - _lp1000
-            let b4 = sample - _lp3000
+            let b2 = _lp1200 - _lp350
+            let b3 = _lp3500 - _lp1200
+            let b4 = sample - _lp3500
 
-            band0SumSq += b0 * b0
-            band1SumSq += b1 * b1
-            band2SumSq += b2 * b2
-            band3SumSq += b3 * b3
-            band4SumSq += b4 * b4
+            sumSq0 += b0 * b0
+            sumSq1 += b1 * b1
+            sumSq2 += b2 * b2
+            sumSq3 += b3 * b3
+            sumSq4 += b4 * b4
         }
 
-        let invCount = 1.0 / Float(samples.count)
-        let triggerEnergy = (triggerSumSq * invCount).squareRoot()
-        let e0 = (band0SumSq * invCount).squareRoot()
-        let e1 = (band1SumSq * invCount).squareRoot()
-        let e2 = (band2SumSq * invCount).squareRoot()
-        let e3 = (band3SumSq * invCount).squareRoot()
-        let e4 = (band4SumSq * invCount).squareRoot()
+        let invCount = 1.0 / Double(samples.count)
+        let rawRMS: [Double] = [
+            (Double(sumSq0) * invCount).squareRoot(),
+            (Double(sumSq1) * invCount).squareRoot(),
+            (Double(sumSq2) * invCount).squareRoot(),
+            (Double(sumSq3) * invCount).squareRoot(),
+            (Double(sumSq4) * invCount).squareRoot(),
+        ]
 
-        // Spectral centroid across the 5 logarithmic bands (with slight treble compensation
-        // because music naturally rolls off at higher frequencies).
-        let totalSpectral = Double(e0) + Double(e1) + Double(e2) * 1.15 + Double(e3) * 1.35 + Double(e4) * 1.65
-        if totalSpectral > 0.0005 {
-            let weighted = (
-                0.00 * Double(e0)
-                + 0.25 * Double(e1)
-                + 0.50 * Double(e2) * 1.15
-                + 0.75 * Double(e3) * 1.35
-                + 1.00 * Double(e4) * 1.65
-            ) / totalSpectral
-            _smoothedFreqPos = _smoothedFreqPos * 0.55 + weighted * 0.45
-        }
+        let bandEnabled: [Bool] = [
+            tuning.bassEnabled,
+            tuning.bassEnabled,
+            tuning.midEnabled,
+            tuning.trebleEnabled,
+            tuning.trebleEnabled,
+        ]
 
-        let levelDB: Double = triggerEnergy > 0.0001
-            ? max(Self.SILENCE_DB, 20.0 * log10(Double(triggerEnergy)))
-            : Self.SILENCE_DB
-
-        // Map loudness in dBFS from [minLevelDB, -6 dBFS] into [0, 1]
         let dbSpan = max(6.0, Self.PEAK_REFERENCE_DB - tuning.minLevelDB)
-        let normalizedLevel = min(1.0, max(0.0, (levelDB - tuning.minLevelDB) / dbSpan))
+        var bandDBs = Array(repeating: Self.SILENCE_DB, count: Self.BAND_COUNT)
+        var weightedPosSum = 0.0
+        var totalSpectralWeight = 0.0
+        var peakEnabledDB = Self.SILENCE_DB
 
-        defer { _averageEnergy = _averageEnergy * 0.94 + triggerEnergy * 0.06 }
+        // Track best candidate per region (0 = Bass, 1 = Mid, 2 = Treble)
+        var regionBest: [(band: Int, amplitude: Double, overshootDB: Double)?] = [nil, nil, nil]
 
-        var beatAmplitude: Double?
-        if triggerEnergy > tuning.minLevelLinear,
-           triggerEnergy > _averageEnergy * Float(tuning.threshold),
-           time - _lastBeatTime >= Self.MIN_BEAT_INTERVAL {
-            _lastBeatTime = time
-            let ratio = Double(triggerEnergy / max(_averageEnergy, 0.0001))
-            let punch = min(1.0, max(0.0, (ratio - 1.0) / 1.8))
-            // Combine loudness (65%) and transient punch (35%) so louder hits visibly glow stronger.
-            beatAmplitude = min(1.0, max(0.2, normalizedLevel * 0.65 + punch * 0.35))
+        for idx in 0..<Self.BAND_COUNT {
+            let rms = rawRMS[idx]
+            let compensatedDB: Double
+            if rms > 0.00005 {
+                compensatedDB = min(0.0, max(Self.SILENCE_DB, 20.0 * log10(rms) + Self._bandGainDB[idx]))
+            } else {
+                compensatedDB = Self.SILENCE_DB
+            }
+            bandDBs[idx] = compensatedDB
+            _smoothedBandDBs[idx] = Self._smoothDB(current: _smoothedBandDBs[idx], target: compensatedDB)
+
+            let compensatedLinear = pow(10.0, compensatedDB / 20.0)
+            let prevAvg = _bandAvgLinear[idx]
+            defer { _bandAvgLinear[idx] = prevAvg * 0.92 + compensatedLinear * 0.08 }
+
+            if bandEnabled[idx] {
+                if compensatedDB > peakEnabledDB {
+                    peakEnabledDB = compensatedDB
+                }
+                if compensatedLinear > 0.0005 {
+                    weightedPosSum += Self.BAND_POSITIONS[idx] * compensatedLinear
+                    totalSpectralWeight += compensatedLinear
+                }
+
+                // Trigger check: band dB exceeds Y-axis threshold AND rises above local average
+                let overshootDB = compensatedDB - tuning.minLevelDB
+                let passesRatio = tuning.threshold <= 1.01 || compensatedLinear >= prevAvg * tuning.threshold
+                if overshootDB >= 0,
+                   passesRatio,
+                   time - _bandLastTrigger[idx] >= Self.MIN_BAND_INTERVAL {
+                    let levelNorm = min(1.0, max(0.0, overshootDB / dbSpan))
+                    let ratio = prevAvg > 0.0001 ? (compensatedLinear / prevAvg) : 2.0
+                    let punch = min(1.0, max(0.0, (ratio - 1.0) / 1.6))
+                    let amplitude = min(1.0, max(0.22, levelNorm * 0.72 + punch * 0.28))
+
+                    let region = idx <= 1 ? 0 : (idx == 2 ? 1 : 2)
+                    if let existing = regionBest[region] {
+                        if overshootDB > existing.overshootDB {
+                            regionBest[region] = (idx, amplitude, overshootDB)
+                        }
+                    } else {
+                        regionBest[region] = (idx, amplitude, overshootDB)
+                    }
+                }
+            }
         }
+
+        if totalSpectralWeight > 0.0005 {
+            let centroid = weightedPosSum / totalSpectralWeight
+            _smoothedFreqPos = _smoothedFreqPos * 0.55 + centroid * 0.45
+        }
+
+        // Collect triggered beats from each region (Bass, Mid, Treble)
+        var triggeredBeats: [MusicTriggeredBeat] = []
+        for candidate in regionBest {
+            guard let hit = candidate else { continue }
+            _bandLastTrigger[hit.band] = time
+            triggeredBeats.append(
+                MusicTriggeredBeat(
+                    amplitude: hit.amplitude,
+                    frequencyPosition: Self.BAND_POSITIONS[hit.band]
+                )
+            )
+        }
+
+        // If a band triggered, snap dominant frequency color toward the strongest hit
+        if let strongestHit = triggeredBeats.max(by: { $0.amplitude < $1.amplitude }) {
+            _smoothedFreqPos = _smoothedFreqPos * 0.35 + strongestHit.frequencyPosition * 0.65
+        }
+
+        let normalizedPeak = min(1.0, max(0.0, (peakEnabledDB - tuning.minLevelDB) / dbSpan))
+        let rawBass = Self._normalizedLevel(db: max(bandDBs[0], bandDBs[1]), minLevelDB: tuning.minLevelDB, dbSpan: dbSpan)
+        let rawMid = Self._normalizedLevel(db: bandDBs[2], minLevelDB: tuning.minLevelDB, dbSpan: dbSpan)
+        let rawTreble = Self._normalizedLevel(db: max(bandDBs[3], bandDBs[4]), minLevelDB: tuning.minLevelDB, dbSpan: dbSpan)
+
+        _smoothedBass = Self._smoothEnvelope(current: _smoothedBass, target: tuning.bassEnabled ? rawBass : 0)
+        _smoothedMid = Self._smoothEnvelope(current: _smoothedMid, target: tuning.midEnabled ? rawMid : 0)
+        _smoothedTreble = Self._smoothEnvelope(current: _smoothedTreble, target: tuning.trebleEnabled ? rawTreble : 0)
 
         return MusicAnalysisFrame(
-            levelDB: levelDB,
-            amplitude: normalizedLevel,
+            levelDB: peakEnabledDB,
+            amplitude: normalizedPeak,
             frequencyPosition: _smoothedFreqPos,
             estimatedHz: Self.estimatedHz(forPosition: _smoothedFreqPos),
-            beatAmplitude: beatAmplitude
+            bandDBs: _smoothedBandDBs,
+            bassLevel: _smoothedBass,
+            midLevel: _smoothedMid,
+            trebleLevel: _smoothedTreble,
+            triggeredBeats: triggeredBeats
         )
+    }
+
+    private static func _normalizedLevel(db: Double, minLevelDB: Double, dbSpan: Double) -> Double {
+        min(1.0, max(0.0, (db - minLevelDB) / dbSpan))
+    }
+
+    private static func _smoothEnvelope(current: Double, target: Double) -> Double {
+        let factor = target > current ? 0.68 : 0.25
+        return current + (target - current) * factor
+    }
+
+    private static func _smoothDB(current: Double, target: Double) -> Double {
+        let factor = target > current ? 0.72 : 0.28
+        return current + (target - current) * factor
     }
 
     /// Maps normalized `[0, 1]` spectral position back to an approximate Hz value (`60...6000 Hz`).
@@ -169,7 +276,7 @@ nonisolated struct MusicBeatDetector {
     }
 }
 
-/// Receives system-audio buffers from ScreenCaptureKit and runs beat/spectrum analysis off the main actor.
+/// Receives system-audio buffers from ScreenCaptureKit and runs 5-band dB analysis off the main actor.
 nonisolated final class MusicBeatAudioOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private var _detector = MusicBeatDetector()
     private var _lastTelemetryTime: TimeInterval = -.infinity
@@ -212,17 +319,17 @@ nonisolated final class MusicBeatAudioOutput: NSObject, SCStreamOutput, @uncheck
 
         let tuning = _tuning.withLock { $0 }
         let frame = mono.withUnsafeBufferPointer { _detector.process(samples: $0, at: time, tuning: tuning) }
-        let shouldPublishTelemetry = (time - _lastTelemetryTime) >= 0.05
+        let shouldPublishTelemetry = (time - _lastTelemetryTime) >= 0.025
         if shouldPublishTelemetry {
             _lastTelemetryTime = time
         }
-        if frame.beatAmplitude != nil || shouldPublishTelemetry {
+        if !frame.triggeredBeats.isEmpty || shouldPublishTelemetry {
             _onFrame(frame, shouldPublishTelemetry)
         }
     }
 }
 
-/// Captures system audio output (whatever music is playing) and publishes beat & frequency events for the notch.
+/// Captures system audio output (whatever music is playing) and publishes band-triggered pulses for the notch.
 /// Requires the "Screen & System Audio Recording" permission; nothing is recorded or stored.
 @Observable
 final class MusicBeatMonitor {
@@ -233,7 +340,7 @@ final class MusicBeatMonitor {
     private(set) var errorMessage: String?
     /// Recent beats still visible on the notch (newest last).
     private(set) var recentBeats: [MusicBeat] = []
-    /// Live audio level & spectral telemetry for the Music settings panel.
+    /// Live 5-band dB & spectral telemetry for the Music settings panel and continuous styles.
     private(set) var telemetry: MusicBeatTelemetry = .IDLE
 
     @ObservationIgnored let tuningLock = OSAllocatedUnfairLock(initialState: MusicBeatTuning.DEFAULT)
@@ -259,9 +366,23 @@ final class MusicBeatMonitor {
         beats.append(MusicBeat(date: now, amplitude: clampedAmp, frequencyPosition: clampedFreq))
         recentBeats = beats
 
+        let simulatedDB = -55.0 + clampedAmp * 45.0
+        var bandDBs = Array(repeating: -68.0, count: MusicBeatDetector.BAND_COUNT)
+        for idx in 0..<MusicBeatDetector.BAND_COUNT {
+            let dist = abs(MusicBeatDetector.BAND_POSITIONS[idx] - clampedFreq)
+            let falloff = max(0.0, 1.0 - dist * 2.2)
+            bandDBs[idx] = -68.0 + (simulatedDB + 68.0) * falloff
+        }
+
+        telemetry.levelDB = simulatedDB
         telemetry.amplitude = clampedAmp
         telemetry.frequencyPosition = clampedFreq
         telemetry.estimatedHz = MusicBeatDetector.estimatedHz(forPosition: clampedFreq)
+        telemetry.bandDBs = bandDBs
+        telemetry.bassLevel = clampedAmp * max(0.0, 1.0 - clampedFreq * 1.6)
+        telemetry.midLevel = clampedAmp * max(0.0, 1.0 - abs(clampedFreq - 0.5) * 2.2)
+        telemetry.trebleLevel = clampedAmp * max(0.0, (clampedFreq - 0.35) * 1.6)
+        telemetry.updatedAt = now
         telemetry.lastBeatAmplitude = clampedAmp
         telemetry.lastBeatFrequencyPosition = clampedFreq
     }
@@ -338,25 +459,34 @@ final class MusicBeatMonitor {
 
     private func _handleFrame(_ frame: MusicAnalysisFrame, updateTelemetry: Bool) {
         guard isRunning else { return }
+        let now = Date()
         if updateTelemetry {
             telemetry.levelDB = frame.levelDB
             telemetry.amplitude = frame.amplitude
             telemetry.frequencyPosition = frame.frequencyPosition
             telemetry.estimatedHz = frame.estimatedHz
+            telemetry.bandDBs = frame.bandDBs
+            telemetry.bassLevel = frame.bassLevel
+            telemetry.midLevel = frame.midLevel
+            telemetry.trebleLevel = frame.trebleLevel
+            telemetry.updatedAt = now
         }
-        if let beatAmplitude = frame.beatAmplitude {
-            let now = Date()
+        if !frame.triggeredBeats.isEmpty {
             var beats = recentBeats.filter { now.timeIntervalSince($0.date) < Self.BEAT_LIFETIME }
-            beats.append(
-                MusicBeat(
-                    date: now,
-                    amplitude: beatAmplitude,
-                    frequencyPosition: frame.frequencyPosition
+            for hit in frame.triggeredBeats {
+                beats.append(
+                    MusicBeat(
+                        date: now,
+                        amplitude: hit.amplitude,
+                        frequencyPosition: hit.frequencyPosition
+                    )
                 )
-            )
+            }
             recentBeats = beats
-            telemetry.lastBeatAmplitude = beatAmplitude
-            telemetry.lastBeatFrequencyPosition = frame.frequencyPosition
+            if let strongest = frame.triggeredBeats.max(by: { $0.amplitude < $1.amplitude }) {
+                telemetry.lastBeatAmplitude = strongest.amplitude
+                telemetry.lastBeatFrequencyPosition = strongest.frequencyPosition
+            }
         }
     }
 

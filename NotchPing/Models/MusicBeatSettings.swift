@@ -87,30 +87,72 @@ nonisolated struct MusicGradientPreset: Identifiable, Equatable, Sendable {
     static let allPresets: [MusicGradientPreset] = [.neon, .thermal, .sunset, .ocean]
 }
 
+/// Visual rendering styles for the Music Beat Pulse along the notch outline.
+nonisolated enum MusicPulseStyle: String, CaseIterable, Identifiable, Sendable {
+    case rimFlash
+    case amplitudeBar
+    case spectrumZones
+    case inwardWave
+    case outwardWave
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rimFlash: "Rim Flash (Full-Notch Glow)"
+        case .amplitudeBar: "Amplitude Bar (VU Meter)"
+        case .spectrumZones: "3-Zone Spectrum (Bass · Mid · Treble)"
+        case .inwardWave: "Edge Pinch (Inward Wave)"
+        case .outwardWave: "Outward Wave (Center → Edge)"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .rimFlash:
+            "Entire notch flashes instantly on each beat and fades smoothly with amplitude-driven glow."
+        case .amplitudeBar:
+            "Symmetrical meter expands from center outward in real time based on audio loudness."
+        case .spectrumZones:
+            "Notch splits into live Bass (center), Mid (sides), and Treble (wings) glow zones."
+        case .inwardWave:
+            "Luminous waves travel from both wing tips and collide at the center of the notch."
+        case .outwardWave:
+            "Luminous waves radiate outward from the center of the notch toward both wing tips."
+        }
+    }
+
+    var usesLiveSpectrum: Bool {
+        switch self {
+        case .amplitudeBar, .spectrumZones: true
+        case .rimFlash, .inwardWave, .outwardWave: false
+        }
+    }
+}
+
 /// Live-tunable beat detection parameters shared between Settings (MainActor) and the audio queue.
 nonisolated struct MusicBeatTuning: Equatable, Sendable {
-    /// Low-pass cutoff frequency (Hz) used to isolate kick/bass energy for beat detection.
-    var cutoffHz: Double
-    /// Beat trigger multiplier above the running energy average. Lower = more sensitive.
-    var threshold: Double
-    /// Minimum loudness in dBFS before a beat can fire (amplitude gate).
+    /// Minimum loudness in dBFS (Y-axis) a frequency band must exceed to trigger a pulse.
     var minLevelDB: Double
+    /// Peak jump multiplier above each band's recent average (`1.0` = pure dB threshold).
+    var threshold: Double
     /// Multiplier controlling how strongly beat amplitude boosts notch glow intensity & blur.
     var amplitudeGlowScale: Double
+    /// Enabled frequency regions along the X-axis.
+    var bassEnabled: Bool
+    var midEnabled: Bool
+    var trebleEnabled: Bool
 
     static let DEFAULT = MusicBeatTuning(
-        cutoffHz: 150,
-        threshold: 1.45,
-        minLevelDB: -38,
-        amplitudeGlowScale: 1.2
+        minLevelDB: -34,
+        threshold: 1.25,
+        amplitudeGlowScale: 1.2,
+        bassEnabled: true,
+        midEnabled: true,
+        trebleEnabled: true
     )
 
-    static let CUTOFF_RANGE: ClosedRange<Double> = 60...500
-    static let THRESHOLD_RANGE: ClosedRange<Double> = 1.1...2.5
-    static let MIN_LEVEL_RANGE: ClosedRange<Double> = -60...(-15)
+    static let THRESHOLD_RANGE: ClosedRange<Double> = 1.0...2.2
+    static let MIN_LEVEL_RANGE: ClosedRange<Double> = -60...(-10)
     static let GLOW_SCALE_RANGE: ClosedRange<Double> = 0.4...2.0
-
-    var minLevelLinear: Float {
-        Float(pow(10.0, minLevelDB / 20.0))
-    }
 }

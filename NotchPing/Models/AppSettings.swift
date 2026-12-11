@@ -24,12 +24,15 @@ final class AppSettings {
     private static let BATTERY_ENABLED_KEY = "notchping.batteryEnabled"
     private static let MUSIC_BEAT_ENABLED_KEY = "notchping.musicBeatEnabled"
     private static let MUSIC_FOCUS_MODE_KEY = "notchping.musicFocusMode"
-    private static let MUSIC_CUTOFF_HZ_KEY = "notchping.musicCutoffHz"
+    private static let MUSIC_BASS_ENABLED_KEY = "notchping.musicBassEnabled"
+    private static let MUSIC_MID_ENABLED_KEY = "notchping.musicMidEnabled"
+    private static let MUSIC_TREBLE_ENABLED_KEY = "notchping.musicTrebleEnabled"
     private static let MUSIC_THRESHOLD_KEY = "notchping.musicThreshold"
     private static let MUSIC_MIN_LEVEL_DB_KEY = "notchping.musicMinLevelDB"
     private static let MUSIC_AMPLITUDE_GLOW_SCALE_KEY = "notchping.musicAmplitudeGlowScale"
     private static let MUSIC_LOW_COLOR_KEY = "notchping.musicLowColor"
     private static let MUSIC_HIGH_COLOR_KEY = "notchping.musicHighColor"
+    private static let MUSIC_PULSE_STYLE_KEY = "notchping.musicPulseStyle"
     private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
     private static let AUTO_SHOW_PILL_SIGNAL_KINDS_KEY = "notchping.autoShowPillSignalKinds"
     private static let AGENT_ALERTS_ENABLED_KEY = "notchping.agentAlertsEnabled"
@@ -76,15 +79,26 @@ final class AppSettings {
         }
     }
 
-    /// Low-pass cutoff frequency (Hz) for beat onset detection.
-    var musicCutoffHz: Double {
+    /// Enables Bass frequency band (`20–350 Hz`) dB threshold triggers.
+    var musicBassEnabled: Bool {
         didSet {
-            let clamped = Self.clamp(musicCutoffHz, to: MusicBeatTuning.CUTOFF_RANGE)
-            if abs(clamped - musicCutoffHz) > 0.0001 {
-                musicCutoffHz = clamped
-                return
-            }
-            _defaults.set(clamped, forKey: Self.MUSIC_CUTOFF_HZ_KEY)
+            _defaults.set(musicBassEnabled, forKey: Self.MUSIC_BASS_ENABLED_KEY)
+            onMusicBeatTuningChange?(musicBeatTuning)
+        }
+    }
+
+    /// Enables Midrange frequency band (`350–1200 Hz`) dB threshold triggers.
+    var musicMidEnabled: Bool {
+        didSet {
+            _defaults.set(musicMidEnabled, forKey: Self.MUSIC_MID_ENABLED_KEY)
+            onMusicBeatTuningChange?(musicBeatTuning)
+        }
+    }
+
+    /// Enables Treble frequency band (`1200 Hz+`) dB threshold triggers.
+    var musicTrebleEnabled: Bool {
+        didSet {
+            _defaults.set(musicTrebleEnabled, forKey: Self.MUSIC_TREBLE_ENABLED_KEY)
             onMusicBeatTuningChange?(musicBeatTuning)
         }
     }
@@ -142,22 +156,34 @@ final class AppSettings {
         }
     }
 
+    /// Visual animation style for the Music Beat Pulse along the notch outline.
+    var musicPulseStyle: MusicPulseStyle {
+        didSet {
+            _defaults.set(musicPulseStyle.rawValue, forKey: Self.MUSIC_PULSE_STYLE_KEY)
+        }
+    }
+
     var musicBeatTuning: MusicBeatTuning {
         MusicBeatTuning(
-            cutoffHz: musicCutoffHz,
-            threshold: musicThreshold,
             minLevelDB: musicMinLevelDB,
-            amplitudeGlowScale: musicAmplitudeGlowScale
+            threshold: musicThreshold,
+            amplitudeGlowScale: musicAmplitudeGlowScale,
+            bassEnabled: musicBassEnabled,
+            midEnabled: musicMidEnabled,
+            trebleEnabled: musicTrebleEnabled
         )
     }
 
     var isDefaultMusicSettings: Bool {
-        abs(musicCutoffHz - MusicBeatTuning.DEFAULT.cutoffHz) < 0.01
+        musicBassEnabled == MusicBeatTuning.DEFAULT.bassEnabled
+            && musicMidEnabled == MusicBeatTuning.DEFAULT.midEnabled
+            && musicTrebleEnabled == MusicBeatTuning.DEFAULT.trebleEnabled
             && abs(musicThreshold - MusicBeatTuning.DEFAULT.threshold) < 0.001
             && abs(musicMinLevelDB - MusicBeatTuning.DEFAULT.minLevelDB) < 0.01
             && abs(musicAmplitudeGlowScale - MusicBeatTuning.DEFAULT.amplitudeGlowScale) < 0.001
             && musicLowColor == MusicGradientPreset.neon.lowColor
             && musicHighColor == MusicGradientPreset.neon.highColor
+            && musicPulseStyle == .rimFlash
     }
 
     @ObservationIgnored var onMusicBeatEnabledChange: ((Bool) -> Void)?
@@ -357,14 +383,15 @@ final class AppSettings {
         self.musicBeatEnabled = defaults.bool(forKey: Self.MUSIC_BEAT_ENABLED_KEY)
         self.musicFocusMode = defaults.bool(forKey: Self.MUSIC_FOCUS_MODE_KEY)
 
-        if defaults.object(forKey: Self.MUSIC_CUTOFF_HZ_KEY) == nil {
-            self.musicCutoffHz = MusicBeatTuning.DEFAULT.cutoffHz
-        } else {
-            self.musicCutoffHz = Self.clamp(
-                defaults.double(forKey: Self.MUSIC_CUTOFF_HZ_KEY),
-                to: MusicBeatTuning.CUTOFF_RANGE
-            )
-        }
+        self.musicBassEnabled = defaults.object(forKey: Self.MUSIC_BASS_ENABLED_KEY) == nil
+            ? MusicBeatTuning.DEFAULT.bassEnabled
+            : defaults.bool(forKey: Self.MUSIC_BASS_ENABLED_KEY)
+        self.musicMidEnabled = defaults.object(forKey: Self.MUSIC_MID_ENABLED_KEY) == nil
+            ? MusicBeatTuning.DEFAULT.midEnabled
+            : defaults.bool(forKey: Self.MUSIC_MID_ENABLED_KEY)
+        self.musicTrebleEnabled = defaults.object(forKey: Self.MUSIC_TREBLE_ENABLED_KEY) == nil
+            ? MusicBeatTuning.DEFAULT.trebleEnabled
+            : defaults.bool(forKey: Self.MUSIC_TREBLE_ENABLED_KEY)
 
         if defaults.object(forKey: Self.MUSIC_THRESHOLD_KEY) == nil {
             self.musicThreshold = MusicBeatTuning.DEFAULT.threshold
@@ -405,6 +432,13 @@ final class AppSettings {
             self.musicHighColor = decoded
         } else {
             self.musicHighColor = MusicGradientPreset.neon.highColor
+        }
+
+        if let rawStyle = defaults.string(forKey: Self.MUSIC_PULSE_STYLE_KEY),
+           let decoded = MusicPulseStyle(rawValue: rawStyle) {
+            self.musicPulseStyle = decoded
+        } else {
+            self.musicPulseStyle = .rimFlash
         }
 
         if defaults.object(forKey: Self.BATTERY_ENABLED_KEY) == nil {
@@ -541,12 +575,15 @@ final class AppSettings {
     }
 
     func resetMusicSettings() {
-        musicCutoffHz = MusicBeatTuning.DEFAULT.cutoffHz
+        musicBassEnabled = MusicBeatTuning.DEFAULT.bassEnabled
+        musicMidEnabled = MusicBeatTuning.DEFAULT.midEnabled
+        musicTrebleEnabled = MusicBeatTuning.DEFAULT.trebleEnabled
         musicThreshold = MusicBeatTuning.DEFAULT.threshold
         musicMinLevelDB = MusicBeatTuning.DEFAULT.minLevelDB
         musicAmplitudeGlowScale = MusicBeatTuning.DEFAULT.amplitudeGlowScale
         musicLowColor = MusicGradientPreset.neon.lowColor
         musicHighColor = MusicGradientPreset.neon.highColor
+        musicPulseStyle = .rimFlash
     }
 
     func applyMusicGradientPreset(_ preset: MusicGradientPreset) {

@@ -146,17 +146,25 @@ struct NotchOverlayView: View {
                !_reduceMotion,
                !hideForExpandedPulse {
                 let beats = musicBeatMonitor.recentBeats
+                let telemetry = musicBeatMonitor.telemetry
+                let pulseStyle = settings.musicPulseStyle
                 let lowColor = settings.musicLowColor
                 let highColor = settings.musicHighColor
                 let glowScale = settings.musicAmplitudeGlowScale
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: beats.isEmpty)) { context in
+                let isLiveSpectrumActive = settings.musicBeatEnabled
+                    && musicBeatMonitor.isRunning
+                    && pulseStyle.usesLiveSpectrum
+                let isPaused = !isLiveSpectrumActive && beats.isEmpty
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: isPaused)) { context in
                     Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
                         let fullPath = shape.path(in: CGRect(origin: .zero, size: size))
                         NotchPulseRenderer.drawMusicBeats(
                             fullPath: fullPath,
                             in: &graphics,
                             date: context.date,
+                            style: pulseStyle,
                             beats: beats,
+                            telemetry: telemetry,
                             lowColor: lowColor,
                             highColor: highColor,
                             amplitudeGlowScale: glowScale,
