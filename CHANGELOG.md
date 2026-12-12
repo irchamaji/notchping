@@ -4,6 +4,18 @@ All notable changes to NotchPing are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-12
+
+### Added
+- **Keyboard Typing Pulse Module:** New **Settings → Modules → Keyboard** pane that pulses as you type in any app, using a listen-only event tap (Input Monitoring permission). Only the physical key position is used; keystrokes are never logged, stored, or sent, and macOS hides password fields entirely.
+- **Key-Aware Motions:** Letters spark white at the key's position, with distinct motions for **Space**, **Delete**, **Return**, **Tab / ⇧Tab**, **Caps Lock**, and **arrow keys**.
+- **Shortcut Pulses:** ⌘ / ⌃ / ⌥ combinations glow in a separate accent color: **⌘C** splits in two, **⌘V** pours in and blooms, and other shortcuts light a bridge between the modifier and the key.
+- **Bottom-of-Screen Mode:** Choose **Show Pulses On: Notch / Bottom of Screen**. The bottom mode draws a straight line along the bottom edge so each pulse lands right above the key you pressed.
+- **Letter Styles & Live Meter:** **Key Position**, **Center Ripple**, and **Speed Glow** styles, key and shortcut color pickers, glow strength, a live WPM meter, and test buttons for every motion.
+
+### Improved
+- **Audio-Only Music Capture:** Music Beat now uses CoreAudio Process Tap and only needs the **System Audio Recording Only** permission instead of Screen & System Audio Recording.
+
 ## [1.5.3] - 2026-12-11
 
 ### Improved
