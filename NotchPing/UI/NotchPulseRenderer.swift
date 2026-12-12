@@ -517,6 +517,372 @@ enum NotchPulseRenderer {
         }
     }
 
+    // MARK: - Keyboard Typing Pulse
+
+    /// Renders key presses along the notch or the bottom line. Typing and special keys use `keyColor` (white by default),
+    /// ⌘/⌃/⌥ shortcuts use `shortcutColor`. Each special key has its own motion; `style` only changes
+    /// how ordinary letters look.
+    static func drawKeyboardPulses(
+        fullPath: Path,
+        in graphics: inout GraphicsContext,
+        date: Date,
+        style: KeyboardPulseStyle,
+        keystrokes: [KeyboardKeystroke],
+        keyColor: MusicBeatRGB,
+        shortcutColor: MusicBeatRGB,
+        glowScale: Double,
+        strokeStyle: NotchStrokeStyle,
+        surface: KeyboardPulseSurface = .notch
+    ) {
+        let key = keyColor.swiftUIColor
+        let accent = shortcutColor.swiftUIColor
+        let painter = _KeyPainter(
+            fullPath: fullPath,
+            strokeStyle: strokeStyle,
+            glowScale: glowScale,
+            spanScale: surface.spanScale
+        )
+        let isLine = surface == .bottomLine
+
+        if style == .speedGlow {
+            _drawKeyboardSpeedGlow(
+                painter: painter,
+                in: &graphics,
+                date: date,
+                keystrokes: keystrokes.filter { $0.action == .character },
+                color: key
+            )
+        }
+
+        for keystroke in keystrokes {
+            let elapsed = date.timeIntervalSince(keystroke.date)
+            guard elapsed >= 0 else { continue }
+            let intensity = keystroke.intensity
+            let keyPathPosition = surface.pathPosition(forKeyboardPosition: keystroke.position)
+
+            switch keystroke.action {
+            case .character:
+                switch style {
+                case .keyPosition:
+                    _drawKeySpark(painter: painter, in: &graphics, elapsed: elapsed, center: keyPathPosition, color: key, intensity: intensity)
+                case .centerRipple:
+                    _drawKeyWave(painter: painter, in: &graphics, elapsed: elapsed, lifetime: 0.62, inward: false, color: key, intensity: intensity)
+                case .speedGlow:
+                    break
+                }
+
+            case .space:
+                // Wide wave radiating from the center out to both wings.
+                _drawKeyWave(painter: painter, in: &graphics, elapsed: elapsed, lifetime: 0.7, inward: false, color: key, intensity: 1.0)
+
+            case .delete where isLine:
+                // Above the Delete key, a dash slides back to the left and shrinks, like a cursor erasing.
+                let lifetime = 0.45
+                guard elapsed < lifetime else { continue }
+                let t = 1.0 - pow(1.0 - elapsed / lifetime, 1.8)
+                let gain = 0.95 * _attack(elapsed) * (1.0 - pow(elapsed / lifetime, 2.0))
+                painter.segment(in: &graphics, center: keyPathPosition - 0.07 * t, halfSpan: 0.035 * (1.0 - 0.8 * t), color: key, gain: gain)
+
+            case .delete:
+                // The bottom edge lights up and retracts into the center, like text being erased.
+                let lifetime = 0.45
+                guard elapsed < lifetime else { continue }
+                let t = elapsed / lifetime
+                let halfSpan = 0.25 * (1.0 - pow(t, 0.8))
+                painter.segment(in: &graphics, center: 0.5, halfSpan: halfSpan, color: key, gain: 0.9 * (1.0 - t * t) * _attack(elapsed))
+
+            case .enter where isLine:
+                // A bright burst above Return spreads out along the line.
+                let lifetime = 0.6
+                guard elapsed < lifetime else { continue }
+                let t = 1.0 - pow(1.0 - elapsed / lifetime, 2.0)
+                let envelope = _attack(elapsed) * exp(-3.6 * elapsed / lifetime)
+                painter.segment(in: &graphics, center: keyPathPosition, halfSpan: 0.03, color: key, gain: envelope)
+                painter.segment(in: &graphics, center: keyPathPosition, halfSpan: 0.03 + 0.17 * t, color: key, gain: 0.55 * envelope)
+
+            case .enter:
+                // Whole rim flashes, then a fast ripple confirms outward.
+                let lifetime = 0.55
+                guard elapsed < lifetime else { continue }
+                let envelope = _attack(elapsed) * exp(-4.2 * elapsed / lifetime)
+                painter.rim(in: &graphics, color: key, gain: envelope)
+                _drawKeyWave(painter: painter, in: &graphics, elapsed: elapsed - 0.08, lifetime: 0.45, inward: false, color: key, intensity: 0.8)
+
+            case .tab(let reverse):
+                // A comet crosses the full notch: left → right, or right → left for Shift+Tab.
+                let lifetime = 0.5
+                guard elapsed < lifetime else { continue }
+                let t = 1.0 - pow(1.0 - elapsed / lifetime, 1.6)
+                let head = reverse ? (0.92 - 0.84 * t) : (0.08 + 0.84 * t)
+                let trailDirection = reverse ? 1.0 : -1.0
+                let fade = 1.0 - pow(elapsed / lifetime, 3.0)
+                for index in 0..<5 {
+                    let offset = Double(index) * 0.022 * trailDirection
+                    let gain = fade * (1.0 - Double(index) * 0.19)
+                    painter.segment(in: &graphics, center: head + offset, halfSpan: 0.02, color: key, gain: gain)
+                }
+
+            case .capsLock(let isOn) where isLine:
+                // The spot above Caps Lock blinks: twice when turned on, once (dimmer) when off.
+                for gain in _capsLockBlinks(elapsed: elapsed, isOn: isOn) {
+                    painter.segment(in: &graphics, center: keyPathPosition, halfSpan: 0.035, color: key, gain: gain)
+                }
+
+            case .capsLock(let isOn):
+                // Both bottom corners blink: twice when Caps Lock turns on, once (dimmer) when off.
+                for gain in _capsLockBlinks(elapsed: elapsed, isOn: isOn) {
+                    painter.segment(in: &graphics, center: 0.27, halfSpan: 0.05, color: key, gain: gain)
+                    painter.segment(in: &graphics, center: 0.73, halfSpan: 0.05, color: key, gain: gain)
+                }
+
+            case .arrow(let direction) where isLine:
+                // Above the arrow keys: ← → slide sideways, ↑ swells, ↓ shrinks.
+                let lifetime = 0.38
+                guard elapsed < lifetime else { continue }
+                let t = 1.0 - pow(1.0 - elapsed / lifetime, 2.2)
+                let gain = _attack(elapsed) * (1.0 - pow(elapsed / lifetime, 2.0))
+                switch direction {
+                case .left:
+                    painter.segment(in: &graphics, center: keyPathPosition - 0.06 * t, halfSpan: 0.025, color: key, gain: gain)
+                case .right:
+                    painter.segment(in: &graphics, center: keyPathPosition + 0.06 * t, halfSpan: 0.025, color: key, gain: gain)
+                case .up:
+                    painter.segment(in: &graphics, center: keyPathPosition, halfSpan: 0.008 + 0.035 * t, color: key, gain: gain)
+                case .down:
+                    painter.segment(in: &graphics, center: keyPathPosition, halfSpan: 0.043 - 0.037 * t, color: key, gain: gain)
+                }
+
+            case .arrow(let direction):
+                // A short dash nudges in the arrow's direction.
+                let lifetime = 0.38
+                guard elapsed < lifetime else { continue }
+                let t = 1.0 - pow(1.0 - elapsed / lifetime, 2.2)
+                let gain = _attack(elapsed) * (1.0 - pow(elapsed / lifetime, 2.0))
+                let paths: [(Double, Double)] = switch direction {
+                case .left: [(0.5, 0.33)]
+                case .right: [(0.5, 0.67)]
+                case .up: [(0.28, 0.15), (0.72, 0.85)]
+                case .down: [(0.15, 0.28), (0.85, 0.72)]
+                }
+                for (from, to) in paths {
+                    painter.segment(in: &graphics, center: from + (to - from) * t, halfSpan: 0.03, color: key, gain: gain)
+                }
+
+            case .shortcut(.copy, _):
+                // The key's spark splits into two copies that drift apart.
+                let lifetime = 0.6
+                guard elapsed < lifetime else { continue }
+                let t = 1.0 - pow(1.0 - elapsed / lifetime, 2.0)
+                let gain = _attack(elapsed) * (1.0 - pow(elapsed / lifetime, 2.0))
+                let split = 0.1 * t
+                painter.segment(in: &graphics, center: keyPathPosition - split, halfSpan: 0.026, color: accent, gain: gain)
+                painter.segment(in: &graphics, center: keyPathPosition + split, halfSpan: 0.026, color: accent, gain: gain)
+
+            case .shortcut(.paste, _) where isLine:
+                // Two sparks pour in from either side and land as a bloom above the V key.
+                let travel = 0.36
+                if elapsed < travel {
+                    let t = 1.0 - pow(1.0 - elapsed / travel, 1.8)
+                    let gain = _attack(elapsed) * (0.6 + 0.4 * t)
+                    let distance = 0.16 * (1.0 - t)
+                    painter.segment(in: &graphics, center: keyPathPosition - distance, halfSpan: 0.022, color: accent, gain: gain)
+                    painter.segment(in: &graphics, center: keyPathPosition + distance, halfSpan: 0.022, color: accent, gain: gain)
+                }
+                _drawPasteBloom(painter: painter, in: &graphics, elapsed: elapsed, center: keyPathPosition, start: travel - 0.04, color: accent)
+
+            case .shortcut(.paste, _):
+                // Waves pour in from both wings and land as a bloom at the center.
+                _drawKeyWave(painter: painter, in: &graphics, elapsed: elapsed, lifetime: 0.5, inward: true, color: accent, intensity: 0.9)
+                _drawPasteBloom(painter: painter, in: &graphics, elapsed: elapsed, center: 0.5, start: 0.38, color: accent)
+
+            case .shortcut(.other, let modifierPositions):
+                // A bridge lights up between the held modifier key(s) and the pressed key.
+                let lifetime = 0.6
+                guard elapsed < lifetime else { continue }
+                let gain = _attack(elapsed) * (1.0 - pow(elapsed / lifetime, 2.0))
+                let points = (modifierPositions + [keystroke.position]).map(surface.pathPosition(forKeyboardPosition:))
+                let low = points.min() ?? keyPathPosition
+                let high = points.max() ?? keyPathPosition
+                let grow = min(1.0, elapsed / 0.14)
+                let bridgeHalf = (high - low) * 0.5 * grow
+                painter.segment(
+                    in: &graphics,
+                    center: (low + high) * 0.5,
+                    halfSpan: bridgeHalf + 0.012 * surface.spanScale,
+                    color: accent,
+                    gain: 0.5 * gain,
+                    scalesSpan: false
+                )
+                for point in points {
+                    painter.segment(in: &graphics, center: point, halfSpan: 0.022, color: accent, gain: gain)
+                }
+            }
+        }
+    }
+
+    private static func _attack(_ elapsed: TimeInterval) -> Double {
+        min(1.0, max(0.0, elapsed / 0.025))
+    }
+
+    /// Gains of the Caps Lock blinks active at `elapsed`: two blinks when turned on, one dimmer blink when off.
+    private static func _capsLockBlinks(elapsed: TimeInterval, isOn: Bool) -> [Double] {
+        let blinkLength = 0.22
+        let starts = isOn ? [0.0, 0.26] : [0.0]
+        let peak = isOn ? 1.0 : 0.55
+        return starts.compactMap { start in
+            let local = elapsed - start
+            guard local >= 0, local < blinkLength else { return nil }
+            return peak * sin(.pi * local / blinkLength)
+        }
+    }
+
+    private static func _drawPasteBloom(
+        painter: _KeyPainter,
+        in graphics: inout GraphicsContext,
+        elapsed: TimeInterval,
+        center: Double,
+        start: TimeInterval,
+        color: Color
+    ) {
+        let bloomLength = 0.4
+        let local = elapsed - start
+        guard local >= 0, local < bloomLength else { return }
+        let gain = sin(.pi * min(1.0, local / 0.06) * 0.5) * (1.0 - local / bloomLength)
+        painter.segment(in: &graphics, center: center, halfSpan: 0.06 + 0.06 * local / bloomLength, color: color, gain: gain)
+    }
+
+    private static func _drawKeySpark(
+        painter: _KeyPainter,
+        in graphics: inout GraphicsContext,
+        elapsed: TimeInterval,
+        center: Double,
+        color: Color,
+        intensity: Double
+    ) {
+        let lifetime = 0.6
+        guard elapsed < lifetime else { return }
+        let t = elapsed / lifetime
+        let gain = _attack(elapsed) * (1.0 - t) * (1.0 - t) * (0.55 + 0.45 * intensity)
+        let spread = 0.022 * (1.0 + 1.4 * (1.0 - pow(1.0 - t, 2.0)))
+        painter.segment(in: &graphics, center: center, halfSpan: spread, color: color, gain: gain)
+    }
+
+    private static func _drawKeyWave(
+        painter: _KeyPainter,
+        in graphics: inout GraphicsContext,
+        elapsed: TimeInterval,
+        lifetime: TimeInterval,
+        inward: Bool,
+        color: Color,
+        intensity: Double
+    ) {
+        guard elapsed >= 0, elapsed < lifetime else { return }
+        let normalized = elapsed / lifetime
+        let eased = 1.0 - pow(1.0 - normalized, 1.6)
+        let fade = 1.0 - normalized * normalized
+        let glowFactor = intensity * painter.glowScale
+        _strokeBeatWave(
+            fullPath: painter.fullPath,
+            in: &graphics,
+            color: color,
+            style: painter.strokeStyle,
+            layers: NotchBeatWave.BURST_LAYERS,
+            waveCenter: inward ? (1.22 - eased * 1.44) : (-0.22 + eased * 1.50),
+            coreGain: (0.6 + 1.0 * intensity) * fade,
+            glowGain: (0.3 + 1.6 * glowFactor) * fade,
+            glowBlur: CGFloat(1.0 + 2.6 * glowFactor)
+        )
+    }
+
+    private static func _drawKeyboardSpeedGlow(
+        painter: _KeyPainter,
+        in graphics: inout GraphicsContext,
+        date: Date,
+        keystrokes: [KeyboardKeystroke],
+        color: Color
+    ) {
+        // Each key adds a decaying contribution, so the sum tracks typing tempo.
+        var level = 0.0
+        for keystroke in keystrokes {
+            let elapsed = date.timeIntervalSince(keystroke.date)
+            guard elapsed >= 0, elapsed < KeyboardPulseTuning.KEYSTROKE_LIFETIME else { continue }
+            level += 0.24 * min(1.0, elapsed / 0.04) * exp(-3.0 * elapsed)
+        }
+        level = min(1.0, level)
+        guard level > 0.01 else { return }
+        painter.rim(in: &graphics, color: color, gain: level)
+    }
+
+    /// Shared drawing primitives for keyboard motions: a feathered glowing segment and a full-rim glow.
+    private struct _KeyPainter {
+        let fullPath: Path
+        let strokeStyle: NotchStrokeStyle
+        let glowScale: Double
+        let spanScale: Double
+
+        /// Feathered segment centered at path position `center` (`0...1`), clipped to the path ends.
+        /// `halfSpan` is multiplied by `spanScale` unless `scalesSpan` is `false` (for spans between two key positions).
+        func segment(
+            in graphics: inout GraphicsContext,
+            center: Double,
+            halfSpan rawHalfSpan: Double,
+            color: Color,
+            gain: Double,
+            scalesSpan: Bool = true
+        ) {
+            let halfSpan = scalesSpan ? rawHalfSpan * spanScale : rawHalfSpan
+            guard gain > 0.005, halfSpan > 0 else { return }
+            let featherScales: [Double] = [1.0, 0.72, 0.48, 0.28]
+            let coreOpacities: [Double] = [0.16, 0.22, 0.30, 0.42]
+
+            func trimmed(_ scale: Double) -> Path? {
+                let low = max(0.0, center - halfSpan * scale)
+                let high = min(1.0, center + halfSpan * scale)
+                guard high > low else { return nil }
+                return fullPath.trimmedPath(from: low, to: high)
+            }
+
+            if strokeStyle.isGlowEnabled {
+                let glowOpacity = min(1.0, gain * (0.35 + 0.65 * glowScale) * strokeStyle.glowOpacityScale)
+                if glowOpacity > 0.005, let arc = trimmed(1.15) {
+                    graphics.drawLayer { glow in
+                        glow.opacity = glowOpacity
+                        glow.addFilter(.blur(radius: strokeStyle.beatGlowBlur(baseBlur: CGFloat(1.2 + 2.2 * glowScale))))
+                        glow.stroke(
+                            arc,
+                            with: .color(color),
+                            style: StrokeStyle(lineWidth: strokeStyle.beatGlowLineWidth, lineCap: .round, lineJoin: .round)
+                        )
+                    }
+                }
+            }
+
+            for (scale, opacity) in zip(featherScales, coreOpacities) {
+                guard let arc = trimmed(scale) else { continue }
+                graphics.stroke(
+                    arc,
+                    with: .color(color.opacity(min(1.0, opacity * gain * 2.2))),
+                    style: StrokeStyle(lineWidth: strokeStyle.beatCoreLineWidth, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+
+        func rim(in graphics: inout GraphicsContext, color: Color, gain: Double) {
+            guard gain > 0.005 else { return }
+            let glowFactor = gain * glowScale
+            NotchPulseRenderer._strokeFullGlowPulse(
+                fullPath,
+                in: &graphics,
+                color: color,
+                style: strokeStyle,
+                coreOpacity: min(1.0, 0.9 * gain),
+                glowOpacity: min(1.0, gain * (0.35 + 0.65 * glowScale)),
+                glowBlur: strokeStyle.beatGlowBlur(baseBlur: CGFloat(1.2 + 2.6 * glowFactor)),
+                factor: min(1.4, glowFactor)
+            )
+        }
+    }
+
     private static func styleLineWidth(_ base: CGFloat, glowFactor: Double) -> CGFloat {
         base * CGFloat(0.9 + 0.55 * min(2.0, glowFactor))
     }

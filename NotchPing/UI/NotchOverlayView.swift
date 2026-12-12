@@ -10,6 +10,7 @@ struct NotchOverlayView: View {
     let settings: AppSettings
     let hoverMonitor: NotchHoverMonitor
     let musicBeatMonitor: MusicBeatMonitor
+    let keyboardPulseMonitor: KeyboardPulseMonitor
     let geometry: NotchGeometry
 
     @Environment(\.accessibilityReduceMotion) private var _reduceMotion
@@ -168,6 +169,34 @@ struct NotchOverlayView: View {
                             lowColor: lowColor,
                             highColor: highColor,
                             amplitudeGlowScale: glowScale,
+                            strokeStyle: strokeStyle
+                        )
+                    }
+                    .mask(_wingTaperMask(for: strokeStyle))
+                }
+            }
+
+            if settings.keyboardPulseLocation == .notch,
+               !keyboardPulseMonitor.recentKeystrokes.isEmpty,
+               !_reduceMotion,
+               !hideForExpandedPulse {
+                let keystrokes = keyboardPulseMonitor.recentKeystrokes
+                let keyboardStyle = settings.keyboardPulseStyle
+                let keyColor = settings.keyboardKeyColor
+                let shortcutColor = settings.keyboardShortcutColor
+                let keyboardGlowScale = settings.keyboardGlowScale
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+                    Canvas(opaque: false, rendersAsynchronously: false) { graphics, size in
+                        let fullPath = shape.path(in: CGRect(origin: .zero, size: size))
+                        NotchPulseRenderer.drawKeyboardPulses(
+                            fullPath: fullPath,
+                            in: &graphics,
+                            date: context.date,
+                            style: keyboardStyle,
+                            keystrokes: keystrokes,
+                            keyColor: keyColor,
+                            shortcutColor: shortcutColor,
+                            glowScale: keyboardGlowScale,
                             strokeStyle: strokeStyle
                         )
                     }

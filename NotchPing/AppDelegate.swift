@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let agentMonitor = AgentMonitor()
     let batteryMonitor = BatteryMonitor()
     let musicBeatMonitor = MusicBeatMonitor()
+    let keyboardPulseMonitor = KeyboardPulseMonitor()
     let soundPlayer = AlertSoundPlayer()
     private(set) lazy var herdrMonitor = HerdrMonitor(agentMonitor: agentMonitor)
     private(set) lazy var hookInstaller = AgentHookInstaller(socketPath: agentMonitor.socketPath)
@@ -19,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     )
 
     private var _overlayController: NotchOverlayController?
+    private var _keyboardBottomOverlayController: KeyboardBottomOverlayController?
     private var _alertController: NotchAlertController?
     private var _settingsController: SettingsWindowController?
 
@@ -37,7 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = NotchOverlayController(
             coordinator: signalCoordinator,
             settings: settings,
-            musicBeatMonitor: musicBeatMonitor
+            musicBeatMonitor: musicBeatMonitor,
+            keyboardPulseMonitor: keyboardPulseMonitor
         )
         controller.start()
 
@@ -51,6 +54,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.musicBeatEnabled {
             musicBeatMonitor.start()
         }
+        let keyboardBottomOverlay = KeyboardBottomOverlayController(
+            settings: settings,
+            keyboardPulseMonitor: keyboardPulseMonitor
+        )
+        _keyboardBottomOverlayController = keyboardBottomOverlay
+        settings.onKeyboardPulseEnabledChange = { [weak self] enabled in
+            self?.keyboardPulseMonitor.setEnabled(enabled, promptIfNeeded: true)
+            self?._keyboardBottomOverlayController?.sync()
+        }
+        settings.onKeyboardPulseLocationChange = { [weak self] _ in
+            self?._keyboardBottomOverlayController?.sync()
+        }
+        if settings.keyboardPulseEnabled {
+            keyboardPulseMonitor.start(promptIfNeeded: false)
+        }
+        keyboardBottomOverlay.sync()
         _overlayController = controller
 
         let alertController = NotchAlertController(
@@ -110,9 +129,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agentMonitor.stop()
         batteryMonitor.stop()
         musicBeatMonitor.stop()
+        keyboardPulseMonitor.stop()
         soundPlayer.stop()
         _alertController?.stop()
         _overlayController?.stop()
+        _keyboardBottomOverlayController?.stop()
     }
 
     func syncAgentMonitorState() {
@@ -149,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             herdrMonitor: herdrMonitor,
             batteryMonitor: batteryMonitor,
             musicBeatMonitor: musicBeatMonitor,
+            keyboardPulseMonitor: keyboardPulseMonitor,
             hookInstaller: hookInstaller,
             soundPlayer: soundPlayer,
             settings: settings,

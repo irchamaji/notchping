@@ -17,6 +17,7 @@ struct SettingsView: View {
     let herdrMonitor: HerdrMonitor
     let batteryMonitor: BatteryMonitor
     let musicBeatMonitor: MusicBeatMonitor
+    let keyboardPulseMonitor: KeyboardPulseMonitor
     let hookInstaller: AgentHookInstaller
     let soundPlayer: AlertSoundPlayer
     @Bindable var settings: AppSettings
@@ -34,6 +35,7 @@ struct SettingsView: View {
         case aiAgents
         case battery
         case music
+        case keyboard
         case updates
 
         var id: String { rawValue }
@@ -47,6 +49,7 @@ struct SettingsView: View {
             case .aiAgents: "AI Agents"
             case .battery: "Battery"
             case .music: "Music"
+            case .keyboard: "Keyboard"
             case .updates: "Updates"
             }
         }
@@ -60,6 +63,7 @@ struct SettingsView: View {
             case .aiAgents: "Hooks, expanding alerts & active sessions"
             case .battery: "Charging milestones, low battery & stall alerts"
             case .music: "Beat pulse, frequency color gradient & focus mode"
+            case .keyboard: "Typing pulse that follows your keystrokes"
             case .updates: "Sparkle automatic updates"
             }
         }
@@ -73,6 +77,7 @@ struct SettingsView: View {
             case .aiAgents: "sparkles"
             case .battery: "battery.100percent.bolt"
             case .music: "music.note"
+            case .keyboard: "keyboard"
             case .updates: "arrow.triangle.2.circlepath"
             }
         }
@@ -176,6 +181,7 @@ struct SettingsView: View {
                         badgeText: _musicBadgeText,
                         badgeColor: _musicBadgeColor
                     )
+                    _sidebarRow(.keyboard, badgeColor: _keyboardBadgeColor)
                 }
 
                 Section("App") {
@@ -284,6 +290,7 @@ struct SettingsView: View {
                 agentMonitor: agentMonitor,
                 batteryMonitor: batteryMonitor,
                 musicBeatMonitor: musicBeatMonitor,
+                keyboardPulseMonitor: keyboardPulseMonitor,
                 settings: settings,
                 pingColor: _pingStatusColor,
                 onSelectPane: { router.selectedPane = $0 }
@@ -324,6 +331,12 @@ struct SettingsView: View {
         case .music:
             MusicSettingsView(
                 musicBeatMonitor: musicBeatMonitor,
+                settings: settings
+            )
+
+        case .keyboard:
+            KeyboardSettingsView(
+                keyboardPulseMonitor: keyboardPulseMonitor,
                 settings: settings
             )
 
@@ -394,6 +407,12 @@ struct SettingsView: View {
         guard settings.musicBeatEnabled else { return nil }
         if musicBeatMonitor.errorMessage != nil { return .orange }
         return settings.musicLowColor.swiftUIColor
+    }
+
+    private var _keyboardBadgeColor: Color? {
+        guard settings.keyboardPulseEnabled else { return nil }
+        if keyboardPulseMonitor.errorMessage != nil { return .orange }
+        return settings.keyboardShortcutColor.swiftUIColor
     }
 
     private func _triggerAppearancePreview() {
@@ -471,6 +490,7 @@ private struct _OverviewSettingsPane: View {
     let agentMonitor: AgentMonitor
     let batteryMonitor: BatteryMonitor
     let musicBeatMonitor: MusicBeatMonitor
+    let keyboardPulseMonitor: KeyboardPulseMonitor
     let settings: AppSettings
     let pingColor: Color
     let onSelectPane: (SettingsView.SettingsPane) -> Void
@@ -586,6 +606,25 @@ private struct _OverviewSettingsPane: View {
                     }
                     .controlSize(.small)
                 }
+
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(_keyboardDotColor)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keyboard")
+                            .font(.headline)
+                        Text(_keyboardSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Configure") {
+                        onSelectPane(.keyboard)
+                    }
+                    .controlSize(.small)
+                }
             }
         }
         .formStyle(.grouped)
@@ -641,6 +680,18 @@ private struct _OverviewSettingsPane: View {
         if musicBeatMonitor.errorMessage != nil { return "Permission required" }
         if settings.musicFocusMode { return "Focus Mode · Other pulses hidden" }
         return musicBeatMonitor.isRunning ? "Listening to system audio" : "Starting…"
+    }
+
+    private var _keyboardDotColor: Color {
+        guard settings.keyboardPulseEnabled else { return .secondary }
+        if keyboardPulseMonitor.errorMessage != nil { return .orange }
+        return settings.keyboardShortcutColor.swiftUIColor
+    }
+
+    private var _keyboardSubtitle: String {
+        guard settings.keyboardPulseEnabled else { return "Disabled" }
+        if keyboardPulseMonitor.errorMessage != nil { return "Permission required" }
+        return keyboardPulseMonitor.isRunning ? "Following your typing" : "Starting…"
     }
 }
 

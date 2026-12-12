@@ -9,6 +9,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let _herdrMonitor: HerdrMonitor
     private let _batteryMonitor: BatteryMonitor
     private let _musicBeatMonitor: MusicBeatMonitor
+    private let _keyboardPulseMonitor: KeyboardPulseMonitor
     private let _hookInstaller: AgentHookInstaller
     private let _soundPlayer: AlertSoundPlayer
     private let _settings: AppSettings
@@ -24,6 +25,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         herdrMonitor: HerdrMonitor,
         batteryMonitor: BatteryMonitor,
         musicBeatMonitor: MusicBeatMonitor,
+        keyboardPulseMonitor: KeyboardPulseMonitor,
         hookInstaller: AgentHookInstaller,
         soundPlayer: AlertSoundPlayer,
         settings: AppSettings,
@@ -36,6 +38,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self._herdrMonitor = herdrMonitor
         self._batteryMonitor = batteryMonitor
         self._musicBeatMonitor = musicBeatMonitor
+        self._keyboardPulseMonitor = keyboardPulseMonitor
         self._hookInstaller = hookInstaller
         self._soundPlayer = soundPlayer
         self._settings = settings
@@ -61,6 +64,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             herdrMonitor: _herdrMonitor,
             batteryMonitor: _batteryMonitor,
             musicBeatMonitor: _musicBeatMonitor,
+            keyboardPulseMonitor: _keyboardPulseMonitor,
             hookInstaller: _hookInstaller,
             soundPlayer: _soundPlayer,
             settings: _settings,

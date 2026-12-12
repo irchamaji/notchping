@@ -33,6 +33,12 @@ final class AppSettings {
     private static let MUSIC_LOW_COLOR_KEY = "notchping.musicLowColor"
     private static let MUSIC_HIGH_COLOR_KEY = "notchping.musicHighColor"
     private static let MUSIC_PULSE_STYLE_KEY = "notchping.musicPulseStyle"
+    private static let KEYBOARD_PULSE_ENABLED_KEY = "notchping.keyboardPulseEnabled"
+    private static let KEYBOARD_PULSE_STYLE_KEY = "notchping.keyboardPulseStyle"
+    private static let KEYBOARD_PULSE_LOCATION_KEY = "notchping.keyboardPulseLocation"
+    private static let KEYBOARD_KEY_COLOR_KEY = "notchping.keyboardKeyColor"
+    private static let KEYBOARD_SHORTCUT_COLOR_KEY = "notchping.keyboardShortcutColor"
+    private static let KEYBOARD_GLOW_SCALE_KEY = "notchping.keyboardGlowScale"
     private static let AUTO_SHOW_ALERT_PILL_KEY = "notchping.autoShowAlertPill"
     private static let AUTO_SHOW_PILL_SIGNAL_KINDS_KEY = "notchping.autoShowPillSignalKinds"
     private static let AGENT_ALERTS_ENABLED_KEY = "notchping.agentAlertsEnabled"
@@ -186,6 +192,61 @@ final class AppSettings {
             && musicPulseStyle == .outwardWave
     }
 
+    /// Pulses the notch outline in step with system-wide typing.
+    var keyboardPulseEnabled: Bool {
+        didSet {
+            _defaults.set(keyboardPulseEnabled, forKey: Self.KEYBOARD_PULSE_ENABLED_KEY)
+            onKeyboardPulseEnabledChange?(keyboardPulseEnabled)
+        }
+    }
+
+    var keyboardPulseLocation: KeyboardPulseLocation {
+        didSet {
+            _defaults.set(keyboardPulseLocation.rawValue, forKey: Self.KEYBOARD_PULSE_LOCATION_KEY)
+            onKeyboardPulseLocationChange?(keyboardPulseLocation)
+        }
+    }
+
+    var keyboardPulseStyle: KeyboardPulseStyle {
+        didSet {
+            _defaults.set(keyboardPulseStyle.rawValue, forKey: Self.KEYBOARD_PULSE_STYLE_KEY)
+        }
+    }
+
+    /// Color for typing and special keys (white by default).
+    var keyboardKeyColor: MusicBeatRGB {
+        didSet {
+            _defaults.set(keyboardKeyColor.encodedString, forKey: Self.KEYBOARD_KEY_COLOR_KEY)
+        }
+    }
+
+    /// Accent color for ⌘/⌃/⌥ combinations.
+    var keyboardShortcutColor: MusicBeatRGB {
+        didSet {
+            _defaults.set(keyboardShortcutColor.encodedString, forKey: Self.KEYBOARD_SHORTCUT_COLOR_KEY)
+        }
+    }
+
+    var keyboardGlowScale: Double {
+        didSet {
+            let clamped = Self.clamp(keyboardGlowScale, to: KeyboardPulseTuning.GLOW_SCALE_RANGE)
+            if abs(clamped - keyboardGlowScale) > 0.0001 {
+                keyboardGlowScale = clamped
+                return
+            }
+            _defaults.set(keyboardGlowScale, forKey: Self.KEYBOARD_GLOW_SCALE_KEY)
+        }
+    }
+
+    var isDefaultKeyboardSettings: Bool {
+        keyboardPulseStyle == .keyPosition
+            && keyboardKeyColor == KeyboardPulseTuning.DEFAULT_KEY_COLOR
+            && keyboardShortcutColor == KeyboardPulseTuning.DEFAULT_SHORTCUT_COLOR
+            && abs(keyboardGlowScale - KeyboardPulseTuning.DEFAULT_GLOW_SCALE) < 0.001
+    }
+
+    @ObservationIgnored var onKeyboardPulseEnabledChange: ((Bool) -> Void)?
+    @ObservationIgnored var onKeyboardPulseLocationChange: ((KeyboardPulseLocation) -> Void)?
     @ObservationIgnored var onMusicBeatEnabledChange: ((Bool) -> Void)?
     @ObservationIgnored var onMusicBeatTuningChange: ((MusicBeatTuning) -> Void)?
 
@@ -441,6 +502,19 @@ final class AppSettings {
             self.musicPulseStyle = .outwardWave
         }
 
+        self.keyboardPulseEnabled = defaults.bool(forKey: Self.KEYBOARD_PULSE_ENABLED_KEY)
+        self.keyboardPulseLocation = defaults.string(forKey: Self.KEYBOARD_PULSE_LOCATION_KEY)
+            .flatMap(KeyboardPulseLocation.init(rawValue:)) ?? .notch
+        self.keyboardPulseStyle = defaults.string(forKey: Self.KEYBOARD_PULSE_STYLE_KEY)
+            .flatMap(KeyboardPulseStyle.init(rawValue:)) ?? .keyPosition
+        self.keyboardKeyColor = defaults.string(forKey: Self.KEYBOARD_KEY_COLOR_KEY)
+            .flatMap(MusicBeatRGB.init(encodedString:)) ?? KeyboardPulseTuning.DEFAULT_KEY_COLOR
+        self.keyboardShortcutColor = defaults.string(forKey: Self.KEYBOARD_SHORTCUT_COLOR_KEY)
+            .flatMap(MusicBeatRGB.init(encodedString:)) ?? KeyboardPulseTuning.DEFAULT_SHORTCUT_COLOR
+        self.keyboardGlowScale = defaults.object(forKey: Self.KEYBOARD_GLOW_SCALE_KEY) == nil
+            ? KeyboardPulseTuning.DEFAULT_GLOW_SCALE
+            : Self.clamp(defaults.double(forKey: Self.KEYBOARD_GLOW_SCALE_KEY), to: KeyboardPulseTuning.GLOW_SCALE_RANGE)
+
         if defaults.object(forKey: Self.BATTERY_ENABLED_KEY) == nil {
             self.batteryEnabled = true
         } else {
@@ -584,6 +658,13 @@ final class AppSettings {
         musicLowColor = MusicGradientPreset.neon.lowColor
         musicHighColor = MusicGradientPreset.neon.highColor
         musicPulseStyle = .outwardWave
+    }
+
+    func resetKeyboardSettings() {
+        keyboardPulseStyle = .keyPosition
+        keyboardKeyColor = KeyboardPulseTuning.DEFAULT_KEY_COLOR
+        keyboardShortcutColor = KeyboardPulseTuning.DEFAULT_SHORTCUT_COLOR
+        keyboardGlowScale = KeyboardPulseTuning.DEFAULT_GLOW_SCALE
     }
 
     func applyMusicGradientPreset(_ preset: MusicGradientPreset) {
