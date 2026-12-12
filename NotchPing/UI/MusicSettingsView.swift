@@ -40,10 +40,8 @@ struct MusicSettingsView: View {
                         }
                         .controlSize(.small)
 
-                        Button("Check Again") {
-                            if !musicBeatMonitor.refreshPermissionAndResumeIfNeeded() {
-                                musicBeatMonitor.requestPermission()
-                            }
+                        Button("Retry") {
+                            musicBeatMonitor.refreshAndResumeIfNeeded()
                         }
                         .controlSize(.small)
                     }
@@ -269,7 +267,7 @@ struct MusicSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear {
-            musicBeatMonitor.refreshPermissionAndResumeIfNeeded()
+            musicBeatMonitor.refreshAndResumeIfNeeded()
         }
     }
 
@@ -589,7 +587,7 @@ struct MusicSettingsView: View {
         if let error = musicBeatMonitor.errorMessage {
             return error
         }
-        return "Audio is analyzed in real time and never recorded or saved."
+        return "Uses CoreAudio Process Tap (audio-only, no screen capture). Analyzed in memory and never recorded."
     }
 
     private func _formatHz(_ hz: Double) -> String {

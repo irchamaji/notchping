@@ -1,12 +1,11 @@
 import AppKit
-import CoreGraphics
-import CoreMedia
+import AudioToolbox
+import CoreAudio
 import Foundation
 import Observation
 import OSLog
-import ScreenCaptureKit
 
-/// Screen & System Audio Recording permission state for `MusicBeatMonitor`.
+/// System Audio Recording permission state for `MusicBeatMonitor`.
 nonisolated enum MusicPermissionStatus: Equatable, Sendable {
     case authorized
     case needed
@@ -65,9 +64,9 @@ nonisolated struct MusicBeatTelemetry: Equatable, Sendable {
 }
 
 /// 5-band Frequency × dB detector. Splits live system audio into Low Bass, Upper Bass, Midrange,
-/// Lower Treble, and Upper Treble. Any enabled band whose dB level crosses the Y-axis threshold
-/// (`minLevelDB`) and exceeds its local average fires a pulse colored by that band's frequency.
-/// Not thread-safe: use from a single audio queue.
+/// Lower Treble, and Upper Treble using a 2-pole (12 dB/oct) crossover. Any enabled band whose dB
+/// level crosses the Y-axis threshold (`minLevelDB`) and exceeds its local average fires a pulse
+/// colored by that band's frequency. Not thread-safe: use from a single audio queue.
 nonisolated struct MusicBeatDetector {
     static let SAMPLE_RATE: Double = 48_000
     static let BAND_COUNT = 5
@@ -91,6 +90,12 @@ nonisolated struct MusicBeatDetector {
     private var _lp3500a: Float = 0
     private var _lp3500b: Float = 0
 
+    private var _cachedSampleRate: Double = SAMPLE_RATE
+    private var _alpha120: Float = Float(1.0 - exp(-2.0 * Double.pi * 120.0 / SAMPLE_RATE))
+    private var _alpha350: Float = Float(1.0 - exp(-2.0 * Double.pi * 350.0 / SAMPLE_RATE))
+    private var _alpha1200: Float = Float(1.0 - exp(-2.0 * Double.pi * 1200.0 / SAMPLE_RATE))
+    private var _alpha3500: Float = Float(1.0 - exp(-2.0 * Double.pi * 3500.0 / SAMPLE_RATE))
+
     private var _bandAvgLinear: [Double] = Array(repeating: 0, count: BAND_COUNT)
     private var _bandLastTrigger: [TimeInterval] = Array(repeating: -.infinity, count: BAND_COUNT)
     private var _smoothedBandDBs: [Double] = Array(repeating: SILENCE_DB, count: BAND_COUNT)
@@ -99,15 +104,11 @@ nonisolated struct MusicBeatDetector {
     private var _smoothedMid: Double = 0.0
     private var _smoothedTreble: Double = 0.0
 
-    private static let _alpha120 = Float(1.0 - exp(-2.0 * Double.pi * 120.0 / SAMPLE_RATE))
-    private static let _alpha350 = Float(1.0 - exp(-2.0 * Double.pi * 350.0 / SAMPLE_RATE))
-    private static let _alpha1200 = Float(1.0 - exp(-2.0 * Double.pi * 1200.0 / SAMPLE_RATE))
-    private static let _alpha3500 = Float(1.0 - exp(-2.0 * Double.pi * 3500.0 / SAMPLE_RATE))
-
     /// Analyzes a mono PCM chunk and triggers pulses for any enabled frequency band exceeding `minLevelDB`.
     mutating func process(
         samples: UnsafeBufferPointer<Float>,
         at time: TimeInterval,
+        sampleRate: Double = MusicBeatDetector.SAMPLE_RATE,
         tuning: MusicBeatTuning
     ) -> MusicAnalysisFrame {
         guard !samples.isEmpty else {
@@ -124,24 +125,37 @@ nonisolated struct MusicBeatDetector {
             )
         }
 
+        if sampleRate > 8_000, abs(sampleRate - _cachedSampleRate) > 1.0 {
+            _cachedSampleRate = sampleRate
+            _alpha120 = Float(1.0 - exp(-2.0 * Double.pi * 120.0 / sampleRate))
+            _alpha350 = Float(1.0 - exp(-2.0 * Double.pi * 350.0 / sampleRate))
+            _alpha1200 = Float(1.0 - exp(-2.0 * Double.pi * 1200.0 / sampleRate))
+            _alpha3500 = Float(1.0 - exp(-2.0 * Double.pi * 3500.0 / sampleRate))
+        }
+
         var sumSq0: Float = 0 // < 120 Hz (Low Bass)
         var sumSq1: Float = 0 // 120–350 Hz (Upper Bass)
         var sumSq2: Float = 0 // 350–1200 Hz (Midrange)
         var sumSq3: Float = 0 // 1200–3500 Hz (Lower Treble)
         var sumSq4: Float = 0 // > 3500 Hz (Upper Treble)
 
+        let a120 = _alpha120
+        let a350 = _alpha350
+        let a1200 = _alpha1200
+        let a3500 = _alpha3500
+
         for sample in samples {
-            _lp120a += Self._alpha120 * (sample - _lp120a)
-            _lp120b += Self._alpha120 * (_lp120a - _lp120b)
+            _lp120a += a120 * (sample - _lp120a)
+            _lp120b += a120 * (_lp120a - _lp120b)
 
-            _lp350a += Self._alpha350 * (sample - _lp350a)
-            _lp350b += Self._alpha350 * (_lp350a - _lp350b)
+            _lp350a += a350 * (sample - _lp350a)
+            _lp350b += a350 * (_lp350a - _lp350b)
 
-            _lp1200a += Self._alpha1200 * (sample - _lp1200a)
-            _lp1200b += Self._alpha1200 * (_lp1200a - _lp1200b)
+            _lp1200a += a1200 * (sample - _lp1200a)
+            _lp1200b += a1200 * (_lp1200a - _lp1200b)
 
-            _lp3500a += Self._alpha3500 * (sample - _lp3500a)
-            _lp3500b += Self._alpha3500 * (_lp3500a - _lp3500b)
+            _lp3500a += a3500 * (sample - _lp3500a)
+            _lp3500b += a3500 * (_lp3500a - _lp3500b)
 
             let b0 = _lp120b
             let b1 = _lp350b - _lp120b
@@ -295,12 +309,38 @@ nonisolated struct MusicBeatDetector {
     }
 }
 
-/// Receives system-audio buffers from ScreenCaptureKit and runs 5-band dB analysis off the main actor.
-nonisolated final class MusicBeatAudioOutput: NSObject, SCStreamOutput, @unchecked Sendable {
-    private var _detector = MusicBeatDetector()
-    private var _lastTelemetryTime: TimeInterval = -.infinity
-    private let _onFrame: @Sendable (MusicAnalysisFrame, Bool) -> Void
+/// Audio-only system tap built on CoreAudio Process Tap (`AudioHardwareCreateProcessTap`, macOS 14.2+).
+/// Requires only "System Audio Recording Only" permission — no Screen Recording / screen capture.
+nonisolated final class CoreAudioSystemTap: @unchecked Sendable {
+    enum TapError: LocalizedError {
+        case createTapFailed(OSStatus)
+        case readTapUIDFailed(OSStatus)
+        case createAggregateDeviceFailed(OSStatus)
+        case createIOProcFailed(OSStatus)
+        case startDeviceFailed(OSStatus)
+
+        var errorDescription: String? {
+            switch self {
+            case .createTapFailed(let code): "AudioHardwareCreateProcessTap failed (\(code))"
+            case .readTapUIDFailed(let code): "Reading tap UID failed (\(code))"
+            case .createAggregateDeviceFailed(let code): "AudioHardwareCreateAggregateDevice failed (\(code))"
+            case .createIOProcFailed(let code): "AudioDeviceCreateIOProcIDWithBlock failed (\(code))"
+            case .startDeviceFailed(let code): "AudioDeviceStart failed (\(code))"
+            }
+        }
+    }
+
+    private let _queue = DispatchQueue(label: "dev.ircham.NotchPing.musicBeat", qos: .userInteractive)
     private let _tuning: OSAllocatedUnfairLock<MusicBeatTuning>
+    private let _onFrame: @Sendable (MusicAnalysisFrame, Bool) -> Void
+
+    private var _tapID: AudioObjectID = kAudioObjectUnknown
+    private var _aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
+    private var _ioProcID: AudioDeviceIOProcID?
+    private var _detector = MusicBeatDetector()
+    private var _monoBuffer: [Float] = []
+    private var _lastTelemetryTime: TimeInterval = -.infinity
+    private var _sampleRate: Double = MusicBeatDetector.SAMPLE_RATE
 
     init(
         tuning: OSAllocatedUnfairLock<MusicBeatTuning>,
@@ -308,55 +348,220 @@ nonisolated final class MusicBeatAudioOutput: NSObject, SCStreamOutput, @uncheck
     ) {
         self._tuning = tuning
         self._onFrame = onFrame
-        super.init()
     }
 
-    func stream(
-        _ stream: SCStream,
-        didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
-        of type: SCStreamOutputType
-    ) {
-        guard type == .audio, sampleBuffer.isValid else { return }
-        let time = CMTimeGetSeconds(sampleBuffer.presentationTimeStamp)
+    deinit {
+        stop()
+    }
 
-        var mono: [Float] = []
-        try? sampleBuffer.withAudioBufferList { list, _ in
-            for buffer in list {
+    func start() throws {
+        let excluded = Self._currentProcessObjectID().map { [$0] } ?? []
+        let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
+        tapDescription.name = "NotchPing Music Beat Tap"
+        tapDescription.isPrivate = true
+        tapDescription.muteBehavior = .unmuted
+
+        var tapID: AudioObjectID = kAudioObjectUnknown
+        let tapStatus = AudioHardwareCreateProcessTap(tapDescription, &tapID)
+        guard tapStatus == noErr, tapID != kAudioObjectUnknown else {
+            throw TapError.createTapFailed(tapStatus)
+        }
+        _tapID = tapID
+
+        do {
+            let tapUID = try Self._readTapUID(tapID)
+            if let asbd = Self._readTapFormat(tapID), asbd.mSampleRate > 8_000 {
+                _sampleRate = asbd.mSampleRate
+            }
+
+            let aggregateDescription: [String: Any] = [
+                kAudioAggregateDeviceNameKey: "NotchPing Music Beat Aggregate",
+                kAudioAggregateDeviceUIDKey: "dev.ircham.NotchPing.musicTap.\(UUID().uuidString)",
+                kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceIsStackedKey: false,
+                kAudioAggregateDeviceTapAutoStartKey: true,
+                kAudioAggregateDeviceTapListKey: [
+                    [
+                        kAudioSubTapUIDKey: tapUID,
+                        kAudioSubTapDriftCompensationKey: true,
+                    ],
+                ],
+            ]
+
+            var aggregateID: AudioObjectID = kAudioObjectUnknown
+            let aggStatus = AudioHardwareCreateAggregateDevice(aggregateDescription as CFDictionary, &aggregateID)
+            guard aggStatus == noErr, aggregateID != kAudioObjectUnknown else {
+                throw TapError.createAggregateDeviceFailed(aggStatus)
+            }
+            _aggregateDeviceID = aggregateID
+
+            var ioProcID: AudioDeviceIOProcID?
+            let ioStatus = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, _queue) { [weak self] _, inInputData, _, _, _ in
+                self?._processInput(inInputData)
+            }
+            guard ioStatus == noErr, let ioProcID else {
+                throw TapError.createIOProcFailed(ioStatus)
+            }
+            _ioProcID = ioProcID
+
+            let startStatus = AudioDeviceStart(aggregateID, ioProcID)
+            guard startStatus == noErr else {
+                throw TapError.startDeviceFailed(startStatus)
+            }
+        } catch {
+            stop()
+            throw error
+        }
+    }
+
+    func stop() {
+        if _aggregateDeviceID != kAudioObjectUnknown, let ioProcID = _ioProcID {
+            AudioDeviceStop(_aggregateDeviceID, ioProcID)
+            AudioDeviceDestroyIOProcID(_aggregateDeviceID, ioProcID)
+            _ioProcID = nil
+        }
+        if _aggregateDeviceID != kAudioObjectUnknown {
+            AudioHardwareDestroyAggregateDevice(_aggregateDeviceID)
+            _aggregateDeviceID = kAudioObjectUnknown
+        }
+        if _tapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(_tapID)
+            _tapID = kAudioObjectUnknown
+        }
+    }
+
+    private func _processInput(_ inputData: UnsafePointer<AudioBufferList>) {
+        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inputData))
+        guard !buffers.isEmpty else { return }
+
+        // Extract mono Float32 samples (handles both interleaved stereo and non-interleaved buffers)
+        _monoBuffer.removeAll(keepingCapacity: true)
+
+        if buffers.count == 1, let first = buffers.first, let data = first.mData {
+            let channels = max(1, Int(first.mNumberChannels))
+            let totalFloats = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+            let frames = totalFloats / channels
+            guard frames > 0 else { return }
+
+            let ptr = data.assumingMemoryBound(to: Float.self)
+            _monoBuffer.reserveCapacity(frames)
+            if channels == 1 {
+                for i in 0..<frames {
+                    _monoBuffer.append(ptr[i])
+                }
+            } else {
+                let invChannels = 1.0 / Float(channels)
+                for f in 0..<frames {
+                    var sum: Float = 0
+                    let base = f * channels
+                    for ch in 0..<channels {
+                        sum += ptr[base + ch]
+                    }
+                    _monoBuffer.append(sum * invChannels)
+                }
+            }
+        } else {
+            var channelCount = 0
+            for buffer in buffers {
                 guard let data = buffer.mData else { continue }
                 let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+                guard count > 0 else { continue }
                 let samples = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: count)
-                if mono.isEmpty {
-                    mono = Array(samples)
+                if _monoBuffer.isEmpty {
+                    _monoBuffer.append(contentsOf: samples)
                 } else {
-                    for index in 0..<min(mono.count, count) {
-                        mono[index] = (mono[index] + samples[index]) * 0.5
+                    let limit = min(_monoBuffer.count, count)
+                    for i in 0..<limit {
+                        _monoBuffer[i] += samples[i]
                     }
+                }
+                channelCount += 1
+            }
+            if channelCount > 1 {
+                let inv = 1.0 / Float(channelCount)
+                for i in 0..<_monoBuffer.count {
+                    _monoBuffer[i] *= inv
                 }
             }
         }
-        guard !mono.isEmpty else { return }
 
+        guard !_monoBuffer.isEmpty else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
         let tuning = _tuning.withLock { $0 }
-        let frame = mono.withUnsafeBufferPointer { _detector.process(samples: $0, at: time, tuning: tuning) }
-        let shouldPublishTelemetry = (time - _lastTelemetryTime) >= 0.025
+        let sampleRate = _sampleRate
+        let frame = _monoBuffer.withUnsafeBufferPointer {
+            _detector.process(samples: $0, at: now, sampleRate: sampleRate, tuning: tuning)
+        }
+        let shouldPublishTelemetry = (now - _lastTelemetryTime) >= 0.025
         if shouldPublishTelemetry {
-            _lastTelemetryTime = time
+            _lastTelemetryTime = now
         }
         if !frame.triggeredBeats.isEmpty || shouldPublishTelemetry {
             _onFrame(frame, shouldPublishTelemetry)
         }
     }
+
+    private static func _currentProcessObjectID() -> AudioObjectID? {
+        var pid = ProcessInfo.processInfo.processIdentifier
+        var processObject: AudioObjectID = kAudioObjectUnknown
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            UInt32(MemoryLayout<pid_t>.size),
+            &pid,
+            &size,
+            &processObject
+        )
+        guard status == noErr, processObject != kAudioObjectUnknown else { return nil }
+        return processObject
+    }
+
+    private static func _readTapUID(_ tapID: AudioObjectID) throws -> String {
+        var uidRef: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = withUnsafeMutablePointer(to: &uidRef) { ptr in
+            AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, ptr)
+        }
+        guard status == noErr, let uid = uidRef?.takeRetainedValue() as String? else {
+            throw TapError.readTapUIDFailed(status)
+        }
+        return uid
+    }
+
+    private static func _readTapFormat(_ tapID: AudioObjectID) -> AudioStreamBasicDescription? {
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &format)
+        return status == noErr ? format : nil
+    }
 }
 
-/// Captures system audio output (whatever music is playing) and publishes band-triggered pulses for the notch.
-/// Requires the "Screen & System Audio Recording" permission; nothing is recorded or stored.
+/// Captures system audio output via CoreAudio Process Tap (audio-only, no Screen Recording)
+/// and publishes 5-band frequency × dB pulses for the notch.
 @Observable
 final class MusicBeatMonitor {
     private static let _logger = Logger(subsystem: "dev.ircham.NotchPing", category: "MusicBeatMonitor")
     static let BEAT_LIFETIME: TimeInterval = 0.8
 
     private(set) var isRunning = false
-    private(set) var permissionStatus: MusicPermissionStatus = CGPreflightScreenCaptureAccess() ? .authorized : .needed
+    private(set) var permissionStatus: MusicPermissionStatus = .authorized
     private(set) var errorMessage: String?
     /// Recent beats still visible on the notch (newest last).
     private(set) var recentBeats: [MusicBeat] = []
@@ -364,10 +569,7 @@ final class MusicBeatMonitor {
     private(set) var telemetry: MusicBeatTelemetry = .IDLE
 
     @ObservationIgnored let tuningLock = OSAllocatedUnfairLock(initialState: MusicBeatTuning.DEFAULT)
-    @ObservationIgnored private var _stream: SCStream?
-    @ObservationIgnored private var _output: MusicBeatAudioOutput?
-    @ObservationIgnored private var _startTask: Task<Void, Never>?
-    @ObservationIgnored private var _generation = 0
+    @ObservationIgnored private var _tap: CoreAudioSystemTap?
     @ObservationIgnored private var _activeObserver: NSObjectProtocol?
     @ObservationIgnored private var _wantsRunning = false
 
@@ -375,46 +577,19 @@ final class MusicBeatMonitor {
         tuningLock.withLock { $0 = tuning }
     }
 
-    func setEnabled(_ enabled: Bool, promptIfNeeded: Bool = true) {
+    func setEnabled(_ enabled: Bool) {
         _wantsRunning = enabled
         if enabled {
-            start(promptIfNeeded: promptIfNeeded)
+            start()
         } else {
             stop()
         }
     }
 
-    /// Re-checks system audio recording permission without prompting. If already granted and
-    /// Music Beat is enabled, starts capture automatically.
-    @discardableResult
-    func refreshPermissionAndResumeIfNeeded() -> Bool {
-        let granted = CGPreflightScreenCaptureAccess()
-        permissionStatus = granted ? .authorized : .needed
-        if granted {
-            errorMessage = nil
-            if _wantsRunning && !isRunning && _startTask == nil {
-                start(promptIfNeeded: false)
-            }
-        }
-        return granted
-    }
-
-    /// Explicitly requests macOS Screen & System Audio Recording permission (only when user asks).
-    func requestPermission() {
-        if CGPreflightScreenCaptureAccess() {
-            permissionStatus = .authorized
-            errorMessage = nil
-            if _wantsRunning { start(promptIfNeeded: false) }
-            return
-        }
-        let granted = CGRequestScreenCaptureAccess()
-        permissionStatus = granted ? .authorized : .needed
-        if granted {
-            errorMessage = nil
-            if _wantsRunning { start(promptIfNeeded: false) }
-        } else {
-            errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording."
-        }
+    /// Re-attempts starting the audio-only tap if Music Beat is enabled and not yet running.
+    func refreshAndResumeIfNeeded() {
+        guard _wantsRunning, !isRunning else { return }
+        start()
     }
 
     func openPrivacySettings() {
@@ -453,56 +628,40 @@ final class MusicBeatMonitor {
         telemetry.lastBeatFrequencyPosition = clampedFreq
     }
 
-    func start(promptIfNeeded: Bool = false) {
+    func start() {
         _wantsRunning = true
         _installActiveObserverIfNeeded()
-        guard _startTask == nil, _stream == nil else { return }
+        guard _tap == nil else { return }
 
-        // Pre-check existing permission before touching ScreenCaptureKit:
-        // - If already authorized, start immediately with zero prompt.
-        // - If not authorized, only prompt when explicitly requested by user action.
-        let alreadyAuthorized = CGPreflightScreenCaptureAccess()
-        if !alreadyAuthorized {
-            if promptIfNeeded {
-                let grantedNow = CGRequestScreenCaptureAccess()
-                if !grantedNow {
-                    permissionStatus = .needed
-                    errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording."
-                    isRunning = false
-                    return
-                }
-            } else {
-                permissionStatus = .needed
-                errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording."
-                isRunning = false
-                return
+        let tap = CoreAudioSystemTap(tuning: tuningLock) { [weak self] frame, updateTelemetry in
+            Task { @MainActor in
+                self?._handleFrame(frame, updateTelemetry: updateTelemetry)
             }
         }
 
-        permissionStatus = .authorized
-        errorMessage = nil
-        _generation &+= 1
-        let generation = _generation
-        _startTask = Task { [weak self] in
-            await self?._startCapture(generation: generation)
+        do {
+            try tap.start()
+            _tap = tap
+            isRunning = true
+            permissionStatus = .authorized
+            errorMessage = nil
+        } catch {
+            Self._logger.error("CoreAudio system tap failed: \(error.localizedDescription, privacy: .public)")
+            _tap = nil
+            isRunning = false
+            permissionStatus = .needed
+            errorMessage = "Allow NotchPing under System Settings › Privacy & Security › Screen & System Audio Recording › System Audio Recording Only."
         }
     }
 
     func stop() {
         _wantsRunning = false
         _removeActiveObserver()
-        _generation &+= 1
-        _startTask?.cancel()
-        _startTask = nil
-        let stream = _stream
-        _stream = nil
-        _output = nil
+        _tap?.stop()
+        _tap = nil
         isRunning = false
         recentBeats = []
         telemetry = .IDLE
-        if let stream {
-            Task { try? await stream.stopCapture() }
-        }
     }
 
     private func _installActiveObserverIfNeeded() {
@@ -513,7 +672,7 @@ final class MusicBeatMonitor {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refreshPermissionAndResumeIfNeeded()
+                self?.refreshAndResumeIfNeeded()
             }
         }
     }
@@ -522,54 +681,6 @@ final class MusicBeatMonitor {
         if let observer = _activeObserver {
             NotificationCenter.default.removeObserver(observer)
             _activeObserver = nil
-        }
-    }
-
-    private func _startCapture(generation: Int) async {
-        defer {
-            if generation == _generation { _startTask = nil }
-        }
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first else {
-                throw MusicBeatError.noDisplay
-            }
-
-            let config = SCStreamConfiguration()
-            config.capturesAudio = true
-            config.excludesCurrentProcessAudio = true
-            config.sampleRate = Int(MusicBeatDetector.SAMPLE_RATE)
-            config.channelCount = 2
-            config.width = 2
-            config.height = 2
-            config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
-
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let output = MusicBeatAudioOutput(tuning: tuningLock) { [weak self] frame, updateTelemetry in
-                Task { @MainActor in
-                    self?._handleFrame(frame, updateTelemetry: updateTelemetry)
-                }
-            }
-            let stream = SCStream(filter: filter, configuration: config, delegate: nil)
-            let queue = DispatchQueue(label: "dev.ircham.NotchPing.musicBeat", qos: .userInteractive)
-            try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: queue)
-            try await stream.startCapture()
-
-            guard generation == _generation else {
-                try? await stream.stopCapture()
-                return
-            }
-            _stream = stream
-            _output = output
-            isRunning = true
-        } catch {
-            guard generation == _generation else { return }
-            Self._logger.error("Music beat capture failed: \(error.localizedDescription, privacy: .public)")
-            if !CGPreflightScreenCaptureAccess() {
-                permissionStatus = .needed
-            }
-            errorMessage = "Allow NotchPing in System Settings › Privacy & Security › Screen & System Audio Recording, then click Check Again."
-            isRunning = false
         }
     }
 
@@ -604,9 +715,5 @@ final class MusicBeatMonitor {
                 telemetry.lastBeatFrequencyPosition = strongest.frequencyPosition
             }
         }
-    }
-
-    private enum MusicBeatError: Error {
-        case noDisplay
     }
 }

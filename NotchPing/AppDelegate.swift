@@ -43,13 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         musicBeatMonitor.updateTuning(settings.musicBeatTuning)
         settings.onMusicBeatEnabledChange = { [weak self] enabled in
-            self?.musicBeatMonitor.setEnabled(enabled, promptIfNeeded: true)
+            self?.musicBeatMonitor.setEnabled(enabled)
         }
         settings.onMusicBeatTuningChange = { [weak self] tuning in
             self?.musicBeatMonitor.updateTuning(tuning)
         }
         if settings.musicBeatEnabled {
-            musicBeatMonitor.start(promptIfNeeded: false)
+            musicBeatMonitor.start()
         }
         _overlayController = controller
 
